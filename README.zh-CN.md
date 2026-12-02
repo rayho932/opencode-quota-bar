@@ -1,4 +1,4 @@
-# @rayho932/opencode-quota
+# opencode-quota-bar
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 

@@ -1,5 +1,5 @@
 {
-  "name": "@rayho932/opencode-quota",
+  "name": "opencode-quota-bar",
   "version": "0.2.0",
   "description": "Real-time API quota & balance status pill plugin for OpenCode Desktop v2 (DeepSeek, OpenRouter, SiliconFlow, Moonshot, Antigravity, OpenCode free models, universal rate limits & custom endpoints)",
   "license": "MIT",
