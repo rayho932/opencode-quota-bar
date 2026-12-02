@@ -5,10 +5,10 @@ Build and register an OpenCode Desktop v2 plugin (`opencode-quota`) displaying r
 
 ## Current State
 - Implemented complete Server + RPC + Desktop GUI plugin under `C:\Users\Ray\projects\opencode-quota`.
-- Built `dist/gui-experimental.cjs` with `@opencode/plugin/gui/vite` (`7.39 kB`).
-- Passed all mechanical checks (`.\scripts\verify.ps1`: secret guard + `tsc --noEmit` + Vite build + 6/6 unit tests).
-- Backed up `C:\Users\Ray\.config\opencode\opencode.json` (`opencode.json.bak-20261203`) and registered `"C:/Users/Ray/projects/opencode-quota"`.
-- Hot-reloaded live inside OpenCode Desktop v2.4.3 and verified end-to-end via `quota_status`.
+- Added **OpenCode built-in free model tracking** (`src/providers/opencode-free.ts`): discovers active `$0` models via `ctx.model.list()`, observes real HTTP responses via `ctx.session.hook("http.response")` (today's call count, gateway rate-limit headers, HTTP `429` cooldown detection persisted in `ctx.storage`), and renders Unicode progress bars in Markdown output.
+- Built `dist/gui-experimental.cjs` with `@opencode/plugin/gui/vite` (`9.08 kB`).
+- Passed all mechanical checks (`.\scripts\verify.ps1`: secret guard + `tsc --noEmit` + Vite build + 7/7 unit tests).
+- Registered `"C:/Users/Ray/projects/opencode-quota"` in `C:\Users\Ray\.config\opencode\opencode.json` (backup at `opencode.json.bak-20261203`).
 
 ## Key Decisions
 - Resolve DeepSeek API key in-memory via `ctx.integration.connection.active/resolve` (fallback `DEEPSEEK_API_KEY`); zero secrets persisted or logged.

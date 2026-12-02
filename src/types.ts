@@ -29,11 +29,24 @@ export interface AntigravityQuota {
   error: string | null
 }
 
+export interface OpenCodeFreeQuota {
+  status: "ok" | "rate_limited" | "unavailable"
+  freeModelCount: number
+  requestsToday: number
+  lastModel: string | null
+  rateLimitedUntil: string | null
+  remainingHeader: number | null
+  limitHeader: number | null
+  summary: string
+  note: string
+}
+
 export interface QuotaSnapshot {
   updatedAt: string | null
   refreshing: boolean
   deepseek: DeepSeekQuota
   antigravity: AntigravityQuota
+  opencodeFree: OpenCodeFreeQuota
 }
 
 export type PillTone = "success" | "warning" | "danger"
@@ -58,6 +71,13 @@ export function formatPct(pct: number | null): string {
   if (pct >= 99.95) return "100%"
   if (pct <= 0.05) return "0%"
   return pct >= 10 ? `${Math.round(pct)}%` : `${pct.toFixed(1)}%`
+}
+
+export function renderProgressBar(pct: number | null, width = 12): string {
+  if (pct == null || !Number.isFinite(pct)) return "░".repeat(width)
+  const clamped = Math.max(0, Math.min(100, pct))
+  const filled = Math.round((clamped / 100) * width)
+  return "█".repeat(filled) + "░".repeat(Math.max(0, width - filled))
 }
 
 export function formatCountdown(iso: string | null, nowMs = Date.now()): string {
@@ -100,6 +120,12 @@ export function computePillLabel(snapshot: QuotaSnapshot): string {
     parts.push("DS 未配置")
   }
 
+  if (snapshot.opencodeFree.status === "rate_limited") {
+    parts.push("免费限流")
+  } else if (snapshot.opencodeFree.remainingHeader != null && snapshot.opencodeFree.limitHeader != null) {
+    parts.push(`OC ${snapshot.opencodeFree.remainingHeader}/${snapshot.opencodeFree.limitHeader}`)
+  }
+
   if (parts.length === 0) {
     return snapshot.refreshing ? "额度加载中..." : "额度查询"
   }
@@ -133,6 +159,10 @@ export function computePillTone(snapshot: QuotaSnapshot): PillTone | undefined {
     elevate("warning")
   }
 
+  if (snapshot.opencodeFree.status === "rate_limited") {
+    elevate("warning")
+  }
+
   return worst
 }
 
@@ -143,8 +173,9 @@ export function formatSnapshotMarkdown(snapshot: QuotaSnapshot, nowMs = Date.now
     lines.push("", "### Antigravity (agy)")
     for (const w of snapshot.antigravity.windows) {
       const rem = formatPct(w.remainingPct)
+      const bar = renderProgressBar(w.remainingPct, 12)
       const reset = formatCountdown(w.resetsAt, nowMs)
-      lines.push(`- **${w.name}**: 剩余 **${rem}**${reset ? `（${reset}）` : ""}`)
+      lines.push(`- **${w.name}**: \`${bar}\` **${rem}**${reset ? `（${reset}）` : ""}`)
     }
   } else {
     lines.push("", "### Antigravity (agy)")
@@ -170,6 +201,22 @@ export function formatSnapshotMarkdown(snapshot: QuotaSnapshot, nowMs = Date.now
     lines.push(`- 查询失败：${snapshot.deepseek.error ?? "未知错误"}`)
   }
 
+  lines.push("", "### OpenCode 内置免费模型")
+  const free = snapshot.opencodeFree
+  if (free.status === "rate_limited") {
+    const cd = formatCountdown(free.rateLimitedUntil, nowMs)
+    lines.push(`- 状态：**触发动态限流 (429)**${cd ? `（${cd}）` : ""}`)
+  } else {
+    lines.push(`- 可用免费模型：**${free.freeModelCount} 个** · 今日已调用：**${free.requestsToday} 次**`)
+  }
+  if (free.remainingHeader != null && free.limitHeader != null) {
+    lines.push(`- 网关限流头：剩余 **${free.remainingHeader} / ${free.limitHeader}**`)
+  }
+  if (free.lastModel) {
+    lines.push(`- 最近调用：\`opencode/${free.lastModel}\``)
+  }
+  lines.push(`- 说明：${free.note}`)
+
   if (snapshot.updatedAt) {
     lines.push("", `_上次刷新：${new Date(snapshot.updatedAt).toLocaleString("zh-CN", { hour12: false })}_`)
   }
@@ -194,6 +241,17 @@ export function emptySnapshot(): QuotaSnapshot {
       lowestRemainingPct: null,
       summary: "",
       error: null,
+    },
+    opencodeFree: {
+      status: "unavailable",
+      freeModelCount: 0,
+      requestsToday: 0,
+      lastModel: null,
+      rateLimitedUntil: null,
+      remainingHeader: null,
+      limitHeader: null,
+      summary: "免费模型",
+      note: "无公开固定总额API，按动态限流与本机今日请求监控（按 B 键可查 Console 余额/Go 限额）",
     },
   }
 }

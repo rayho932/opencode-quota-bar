@@ -1,9 +1,12 @@
 import { Plugin } from "@opencode/plugin"
 import { fetchAntigravityQuota } from "./providers/antigravity.ts"
 import { fetchDeepSeekQuota } from "./providers/deepseek.ts"
+import { OpenCodeFreeTracker, type PersistedFreeStats } from "./providers/opencode-free.ts"
 import { QuotaRpc } from "./rpc.ts"
 import { QuotaService } from "./service.ts"
 import { formatSnapshotMarkdown, type QuotaSnapshot } from "./types.ts"
+
+const FREE_STATS_STORAGE_KEY = "opencode-free-stats-v1"
 
 async function resolveDeepSeekApiKey(
   ctx: Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0],
@@ -47,6 +50,36 @@ export default Plugin.define({
     const bridgeUsageModulePath = stringOption(opts.bridgeUsageModulePath)
     const deepseekBaseUrl = stringOption(opts.deepseekBaseUrl)
 
+    const savedFreeStats = await Promise.resolve()
+      .then(() => ctx.storage.get(FREE_STATS_STORAGE_KEY))
+      .catch(() => undefined)
+
+    const freeTracker = new OpenCodeFreeTracker({
+      initial: (savedFreeStats && typeof savedFreeStats === "object"
+        ? (savedFreeStats as Partial<PersistedFreeStats>)
+        : null),
+      save: (stats) => {
+        void ctx.storage.set(FREE_STATS_STORAGE_KEY, stats).catch(() => {})
+      },
+    })
+
+    const syncFreeModels = async () => {
+      try {
+        const res = await ctx.model.list()
+        const freeIds = res.data
+          .filter((m) => {
+            if (m.providerID !== "opencode") return false
+            const zeroCost = Array.isArray(m.cost) && m.cost.length > 0 && m.cost.every((c) => c.input === 0 && c.output === 0)
+            return zeroCost || /free/i.test(m.id) || m.id === "big-pickle"
+          })
+          .map((m) => m.id)
+        freeTracker.setFreeModels(freeIds)
+      } catch {
+        // Keep last discovered set when model registry is unavailable.
+      }
+      return freeTracker.getQuota()
+    }
+
     let emitUpdated: ((snapshot: QuotaSnapshot) => Promise<void>) | null = null
 
     const service = new QuotaService({
@@ -60,6 +93,7 @@ export default Plugin.define({
           agyPath,
           bridgeUsageModulePath,
         }),
+      fetchOpenCodeFree: syncFreeModels,
       onUpdate: (snapshot) => {
         if (emitUpdated) {
           void emitUpdated(snapshot).catch(() => {})
@@ -80,11 +114,23 @@ export default Plugin.define({
     emitUpdated = (snapshot) =>
       rpcRegistration.events.emit("updated", snapshot as unknown as Readonly<Record<string, unknown>>)
 
+    const httpHookRegistration = await ctx.session.hook("http.response", (event) => {
+      const changed = freeTracker.recordHttpResponse(
+        event.model.providerID,
+        event.model.id,
+        event.response.status,
+        event.response.headers,
+      )
+      if (changed) {
+        service.updateOpenCodeFree(freeTracker.getQuota())
+      }
+    })
+
     const toolRegistration = await ctx.tool.transform((editor) => {
       editor.add({
         name: "quota_status",
         description:
-          "Check real-time remaining API quota for DeepSeek (official balance API) and Antigravity Bridge (agy /usage windows).",
+          "Check real-time remaining API quota for DeepSeek (official balance API), Antigravity Bridge (agy /usage windows), and OpenCode built-in free model status/usage.",
         input: {
           type: "object",
           properties: {
@@ -104,6 +150,7 @@ export default Plugin.define({
               updatedAt: snap.updatedAt,
               deepseekStatus: snap.deepseek.status,
               antigravityStatus: snap.antigravity.status,
+              opencodeFreeStatus: snap.opencodeFree.status,
             },
           }
         },
@@ -134,7 +181,11 @@ export default Plugin.define({
     return async () => {
       controller.abort()
       service.dispose()
-      await Promise.allSettled([rpcRegistration?.dispose(), toolRegistration.dispose()])
+      await Promise.allSettled([
+        rpcRegistration.dispose(),
+        httpHookRegistration.dispose(),
+        toolRegistration.dispose(),
+      ])
     }
   },
 })

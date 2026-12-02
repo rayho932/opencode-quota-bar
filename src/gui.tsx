@@ -66,7 +66,13 @@ export default Plugin.define({
     const [rpcError, setRpcError] = createSignal<string | null>(null)
 
     const applySnapshot = (next: unknown) => {
-      if (next && typeof next === "object" && "deepseek" in next && "antigravity" in next) {
+      if (
+        next &&
+        typeof next === "object" &&
+        "deepseek" in next &&
+        "antigravity" in next &&
+        "opencodeFree" in next
+      ) {
         setSnapshot(next as QuotaSnapshot)
         setRpcError(null)
       }
@@ -147,7 +153,7 @@ export default Plugin.define({
       get title() {
         return ctx.t("command.refresh")
       },
-      keywords: "quota balance api deepseek antigravity 额度 余额",
+      keywords: "quota balance api deepseek antigravity opencode free 额度 余额 免费",
       slash: { name: "quota" },
       run: () => void triggerRefresh(true),
     })
@@ -218,6 +224,30 @@ export default Plugin.define({
             detail: snap.deepseek.error ?? "查询失败",
             icon: "warning",
             tone: "warning",
+          })
+        }
+
+        const free = snap.opencodeFree
+        if (free.status === "rate_limited") {
+          const cd = formatCountdown(free.rateLimitedUntil, now)
+          rows.push({
+            id: "oc-free",
+            label: "OpenCode 免费模型 · 限流中",
+            detail: [cd, `今日 ${free.requestsToday} 次`].filter(Boolean).join(" · "),
+            icon: "warning",
+            tone: "warning",
+          })
+        } else {
+          const headerPart =
+            free.remainingHeader != null && free.limitHeader != null
+              ? `余 ${free.remainingHeader}/${free.limitHeader}`
+              : "动态限流 · 无固定上限"
+          rows.push({
+            id: "oc-free",
+            label: `OpenCode 免费模型 (${free.freeModelCount}个)`,
+            detail: `今日 ${free.requestsToday} 次 · ${headerPart}`,
+            icon: "circle-check",
+            tone: "success",
           })
         }
 

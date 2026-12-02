@@ -1,8 +1,15 @@
-import { emptySnapshot, type AntigravityQuota, type DeepSeekQuota, type QuotaSnapshot } from "./types.ts"
+import {
+  emptySnapshot,
+  type AntigravityQuota,
+  type DeepSeekQuota,
+  type OpenCodeFreeQuota,
+  type QuotaSnapshot,
+} from "./types.ts"
 
 export interface QuotaServiceOptions {
   fetchDeepSeek: () => Promise<DeepSeekQuota>
   fetchAntigravity: () => Promise<AntigravityQuota>
+  fetchOpenCodeFree?: () => Promise<OpenCodeFreeQuota> | OpenCodeFreeQuota
   refreshIntervalMs?: number
   minAutoRefreshGapMs?: number
   debounceMs?: number
@@ -19,6 +26,7 @@ export class QuotaService {
 
   private readonly fetchDeepSeek: () => Promise<DeepSeekQuota>
   private readonly fetchAntigravity: () => Promise<AntigravityQuota>
+  private readonly fetchOpenCodeFree?: () => Promise<OpenCodeFreeQuota> | OpenCodeFreeQuota
   private readonly refreshIntervalMs: number
   private readonly minAutoRefreshGapMs: number
   private readonly debounceMs: number
@@ -27,6 +35,7 @@ export class QuotaService {
   constructor(options: QuotaServiceOptions) {
     this.fetchDeepSeek = options.fetchDeepSeek
     this.fetchAntigravity = options.fetchAntigravity
+    this.fetchOpenCodeFree = options.fetchOpenCodeFree
     this.refreshIntervalMs = Math.max(15_000, options.refreshIntervalMs ?? 120_000)
     this.minAutoRefreshGapMs = Math.max(5_000, options.minAutoRefreshGapMs ?? 20_000)
     this.debounceMs = Math.max(500, options.debounceMs ?? 4_000)
@@ -35,6 +44,15 @@ export class QuotaService {
 
   getSnapshot(): QuotaSnapshot {
     return structuredClone(this.snapshot)
+  }
+
+  updateOpenCodeFree(opencodeFree: OpenCodeFreeQuota): void {
+    if (this.disposed) return
+    this.snapshot = {
+      ...this.snapshot,
+      opencodeFree,
+    }
+    this.emit()
   }
 
   start(): void {
@@ -68,7 +86,7 @@ export class QuotaService {
 
     const job = (async () => {
       try {
-        const [deepseek, antigravity] = await Promise.all([
+        const [deepseek, antigravity, opencodeFree] = await Promise.all([
           this.fetchDeepSeek().catch(
             (err): DeepSeekQuota => ({
               status: "error",
@@ -87,6 +105,9 @@ export class QuotaService {
               error: err instanceof Error ? err.message : "Antigravity 查询异常",
             }),
           ),
+          Promise.resolve()
+            .then(() => (this.fetchOpenCodeFree ? this.fetchOpenCodeFree() : this.snapshot.opencodeFree))
+            .catch(() => this.snapshot.opencodeFree),
         ])
 
         this.lastCompletedAt = Date.now()
@@ -95,6 +116,7 @@ export class QuotaService {
           refreshing: false,
           deepseek,
           antigravity,
+          opencodeFree,
         }
         this.emit()
         return this.getSnapshot()

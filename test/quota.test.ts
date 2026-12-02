@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { normalizeAntigravityReport } from "../src/providers/antigravity.ts"
 import { fetchDeepSeekQuota, parseDeepSeekBalance } from "../src/providers/deepseek.ts"
+import { OpenCodeFreeTracker, parseRetryAfterMs } from "../src/providers/opencode-free.ts"
 import { QuotaService } from "../src/service.ts"
 import {
   computePillLabel,
@@ -9,6 +10,7 @@ import {
   emptySnapshot,
   formatCountdown,
   formatSnapshotMarkdown,
+  renderProgressBar,
   type QuotaSnapshot,
 } from "../src/types.ts"
 
@@ -59,7 +61,45 @@ test("normalizeAntigravityReport computes remaining percentage and picks Gemini 
   assert.equal(quota.summary, "AGY 78%")
 })
 
-test("computePillLabel & computePillTone reflect healthy, warning, and danger states", () => {
+test("OpenCodeFreeTracker tracks free model calls, rate-limit headers, and HTTP 429 cooldown", () => {
+  const now = Date.parse("2026-12-03T04:00:00.000Z")
+  const tracker = new OpenCodeFreeTracker()
+  tracker.setFreeModels(["deepseek-v4.1-flash-free", "big-pickle"])
+
+  assert.equal(tracker.recordHttpResponse("deepseek", "deepseek-flash", 200, new Headers(), now), false)
+  assert.equal(
+    tracker.recordHttpResponse(
+      "opencode",
+      "deepseek-v4.1-flash-free",
+      200,
+      new Headers({ "x-ratelimit-remaining-requests": "42", "x-ratelimit-limit-requests": "60" }),
+      now,
+    ),
+    true,
+  )
+
+  const ok = tracker.getQuota(now)
+  assert.equal(ok.status, "ok")
+  assert.equal(ok.freeModelCount, 2)
+  assert.equal(ok.requestsToday, 1)
+  assert.equal(ok.remainingHeader, 42)
+  assert.equal(ok.limitHeader, 60)
+
+  tracker.recordHttpResponse(
+    "opencode",
+    "deepseek-v4.1-flash-free",
+    429,
+    new Headers({ "retry-after": "120" }),
+    now,
+  )
+  const limited = tracker.getQuota(now + 10_000)
+  assert.equal(limited.status, "rate_limited")
+  assert.equal(limited.requestsToday, 2)
+  assert.ok(limited.rateLimitedUntil)
+  assert.equal(parseRetryAfterMs("120", now), 120_000)
+})
+
+test("computePillLabel & computePillTone reflect healthy, warning, danger, and free rate-limit states", () => {
   const healthy: QuotaSnapshot = {
     updatedAt: "2026-12-03T04:00:00.000Z",
     refreshing: false,
@@ -77,6 +117,17 @@ test("computePillLabel & computePillTone reflect healthy, warning, and danger st
       summary: "¥12.50",
       error: null,
     },
+    opencodeFree: {
+      status: "ok",
+      freeModelCount: 10,
+      requestsToday: 3,
+      lastModel: "deepseek-v4.1-flash-free",
+      rateLimitedUntil: null,
+      remainingHeader: null,
+      limitHeader: null,
+      summary: "免费 3次",
+      note: "",
+    },
   }
 
   assert.equal(computePillLabel(healthy), "AGY 78% · DS ¥12.50")
@@ -88,21 +139,23 @@ test("computePillLabel & computePillTone reflect healthy, warning, and danger st
   }
   assert.equal(computePillTone(lowBalance), "danger")
 
-  const lowAgy: QuotaSnapshot = {
+  const freeLimited: QuotaSnapshot = {
     ...healthy,
-    antigravity: { ...healthy.antigravity, lowestRemainingPct: 20, summary: "AGY 20%" },
+    opencodeFree: { ...healthy.opencodeFree, status: "rate_limited", summary: "免费限流" },
   }
-  assert.equal(computePillTone(lowAgy), "warning")
+  assert.equal(computePillLabel(freeLimited), "AGY 78% · DS ¥12.50 · 免费限流")
+  assert.equal(computePillTone(freeLimited), "warning")
 })
 
-test("formatCountdown & formatSnapshotMarkdown render readable Chinese output", () => {
+test("renderProgressBar, formatCountdown & formatSnapshotMarkdown render readable Chinese output", () => {
+  assert.equal(renderProgressBar(75, 12), "█████████░░░")
   const now = Date.parse("2026-12-03T00:00:00.000Z")
   assert.equal(formatCountdown("2026-12-03T02:15:00.000Z", now), "2h15m 后重置")
   assert.equal(formatCountdown("2026-12-05T03:00:00.000Z", now), "2d3h 后重置")
 
   const md = formatSnapshotMarkdown(emptySnapshot(), now)
   assert.match(md, /API 实时剩余额度/)
-  assert.match(md, /DeepSeek/)
+  assert.match(md, /OpenCode 内置免费模型/)
 })
 
 test("QuotaService deduplicates concurrent refreshes and notifies listeners", async () => {

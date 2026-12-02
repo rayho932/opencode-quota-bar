@@ -51,6 +51,33 @@ const antigravitySchema = {
   additionalProperties: false,
 } as const
 
+const opencodeFreeSchema = {
+  type: "object",
+  properties: {
+    status: { type: "string", enum: ["ok", "rate_limited", "unavailable"] },
+    freeModelCount: { type: "number" },
+    requestsToday: { type: "number" },
+    lastModel: { type: ["string", "null"] },
+    rateLimitedUntil: { type: ["string", "null"] },
+    remainingHeader: { type: ["number", "null"] },
+    limitHeader: { type: ["number", "null"] },
+    summary: { type: "string" },
+    note: { type: "string" },
+  },
+  required: [
+    "status",
+    "freeModelCount",
+    "requestsToday",
+    "lastModel",
+    "rateLimitedUntil",
+    "remainingHeader",
+    "limitHeader",
+    "summary",
+    "note",
+  ],
+  additionalProperties: false,
+} as const
+
 const snapshotSchema = {
   type: "object",
   properties: {
@@ -58,8 +85,9 @@ const snapshotSchema = {
     refreshing: { type: "boolean" },
     deepseek: deepseekSchema,
     antigravity: antigravitySchema,
+    opencodeFree: opencodeFreeSchema,
   },
-  required: ["updatedAt", "refreshing", "deepseek", "antigravity"],
+  required: ["updatedAt", "refreshing", "deepseek", "antigravity", "opencodeFree"],
   additionalProperties: false,
 } as const
 
