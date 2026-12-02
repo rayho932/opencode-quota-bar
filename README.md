@@ -12,6 +12,26 @@ Real-time API remaining quota & balance status pill for **OpenCode Desktop v2** 
 - **Auto-adapts to your providers** (unconfigured ones stay hidden): **DeepSeek**, **OpenRouter**, **SiliconFlow**, **Moonshot (Kimi)**, **Antigravity (`agy`)**, **OpenCode free models**, passive rate-limit headers from any provider (OpenAI / Anthropic / Groq / etc.), plus **any custom HTTP balance API**.
 - **Toggle display in UI**: click **Customize Display** in the pill to show/hide any provider, or run `/quota` to force refresh.
 
+## Antigravity polling (safe default)
+
+Antigravity quota is read by spawning the official `agy` CLI, not by polling an HTTP endpoint. To avoid looking like an automated loop, it refreshes on a slow cadence and reuses the last snapshot in between:
+
+- `antigravityRefreshIntervalMs` — default `900000` (15 min), minimum `60000`
+- `antigravityAutoRefresh: false` — disable background refreshes entirely; only `/quota` and `quota_status({ refresh: true })` will spawn `agy`
+
+```json
+{
+  "plugins": [
+    {
+      "package": "github:rayho932/opencode-quota-bar#main",
+      "options": { "antigravityRefreshIntervalMs": 900000 }
+    }
+  ]
+}
+```
+
+Other providers (DeepSeek, OpenRouter, etc.) keep the normal `refreshIntervalMs` cadence.
+
 ## Install
 
 ### CLI (Recommended)

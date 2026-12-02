@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { normalizeAntigravityReport } from "../src/providers/antigravity.ts"
+import { isAntigravityPollDue, normalizeAntigravityReport } from "../src/providers/antigravity.ts"
 import {
   fetchCustomProviderQuota,
   parseDeepSeekQuota,
@@ -79,6 +79,17 @@ test("normalizeAntigravityReport & PassiveQuotaObserver cover AGY, OpenCode free
   const rls = observer.getRateLimitProviderQuotas(now)
   assert.equal(rls.length, 1)
   assert.equal(rls[0]?.summary, "OAI 45/50")
+})
+
+test("isAntigravityPollDue throttles the agy CLI spawn and honors force", () => {
+  const minute = 60_000
+  assert.equal(isAntigravityPollDue({ lastFetchedAt: 0, now: 0, intervalMs: 15 * minute }), true)
+  assert.equal(isAntigravityPollDue({ lastFetchedAt: 1000, now: 1000 + 14 * minute, intervalMs: 15 * minute }), false)
+  assert.equal(isAntigravityPollDue({ lastFetchedAt: 1000, now: 1000 + 15 * minute, intervalMs: 15 * minute }), true)
+  assert.equal(isAntigravityPollDue({ lastFetchedAt: 1000, now: 2000, intervalMs: 15 * minute, autoRefresh: false }), false)
+  assert.equal(isAntigravityPollDue({ lastFetchedAt: 1000, now: 2000, intervalMs: 15 * minute, autoRefresh: false, force: true }), true)
+  // Never allow a sub-minute interval even if misconfigured.
+  assert.equal(isAntigravityPollDue({ lastFetchedAt: 1000, now: 1000 + 30_000, intervalMs: 1000 }), false)
 })
 
 test("QuotaService keeps sticky last-good cache on transient blips and applies preferences", async () => {

@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
-import { fetchAntigravityQuota } from "./providers/antigravity.ts"
+import { fetchAntigravityQuota, isAntigravityPollDue } from "./providers/antigravity.ts"
 import {
   fetchCustomProviderQuota,
   fetchDeepSeekQuota,
@@ -111,6 +111,8 @@ const plugin: Plugin.Plugin = {
   async setup(ctx) {
     const opts = ctx.options ?? {}
     const refreshIntervalMs = numberOption(opts.refreshIntervalMs, 120_000)
+    const antigravityRefreshIntervalMs = numberOption(opts.antigravityRefreshIntervalMs, 15 * 60_000)
+    const antigravityAutoRefresh = opts.antigravityAutoRefresh !== false
     const agyPath = stringOption(opts.agyPath)
     const bridgeUsageModulePath = stringOption(opts.bridgeUsageModulePath)
     const deepseekBaseUrl = stringOption(opts.deepseekBaseUrl)
@@ -146,6 +148,13 @@ const plugin: Plugin.Plugin = {
     const initialCachedProviders = Array.isArray(savedCacheRaw)
       ? (savedCacheRaw as ProviderQuota[]).filter((p) => p && typeof p.id === "string" && isProviderAllowed(p.id))
       : []
+
+    // Antigravity reads quota by spawning the official agy CLI, so keep the last
+    // result and refresh it on a slow cadence instead of every poll tick.
+    let lastAntigravityQuota: ProviderQuota | null =
+      initialCachedProviders.find((p) => p.id === "antigravity") ?? null
+    let lastAntigravityFetchAt = 0
+    let forceAntigravityRefresh = false
 
     const observer = new PassiveQuotaObserver({
       initialFree:
@@ -190,7 +199,28 @@ const plugin: Plugin.Plugin = {
       const tasks: Array<Promise<ProviderQuota>> = []
 
       if (isProviderAllowed("antigravity")) {
-        tasks.push(fetchAntigravityQuota({ agyPath, bridgeUsageModulePath }))
+        const due = isAntigravityPollDue({
+          lastFetchedAt: lastAntigravityFetchAt,
+          now: Date.now(),
+          intervalMs: antigravityRefreshIntervalMs,
+          autoRefresh: antigravityAutoRefresh,
+          force: forceAntigravityRefresh,
+        })
+        if (due) {
+          tasks.push(
+            fetchAntigravityQuota({ agyPath, bridgeUsageModulePath }).then((quota) => {
+              forceAntigravityRefresh = false
+              // Failed probes keep the previous successful snapshot.
+              if (quota.status === "ok") {
+                lastAntigravityQuota = quota
+                lastAntigravityFetchAt = Date.now()
+              }
+              return quota
+            }),
+          )
+        } else if (lastAntigravityQuota) {
+          tasks.push(Promise.resolve({ ...lastAntigravityQuota, stale: true }))
+        }
       }
       if (isProviderAllowed("deepseek")) {
         tasks.push(
@@ -276,7 +306,10 @@ const plugin: Plugin.Plugin = {
         }
         return snap
       },
-      refresh: async () => service.refresh(),
+      refresh: async () => {
+        forceAntigravityRefresh = true
+        return service.refresh()
+      },
       setPreferences: async (input) => service.setPreferences(parsePreferences(input)),
     })
     emitUpdated = (snapshot) =>
@@ -311,6 +344,7 @@ const plugin: Plugin.Plugin = {
         },
         execute: async (input) => {
           const force = Boolean((input as { refresh?: boolean } | null)?.refresh)
+          if (force) forceAntigravityRefresh = true
           const snap = force || !service.getSnapshot().updatedAt ? await service.refresh() : service.getSnapshot()
           return {
             content: formatSnapshotMarkdown(snap),

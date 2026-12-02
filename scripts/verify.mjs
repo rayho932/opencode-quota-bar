@@ -21,7 +21,9 @@ function walkFiles(dir, out = []) {
 }
 
 function run(cmd, args) {
-  const res = spawnSync(cmd, args, { cwd: root, stdio: "inherit" })
+  // Node on Windows cannot spawn .cmd shims directly without a shell (EINVAL).
+  const shell = process.platform === "win32" && /\.cmd$/i.test(cmd)
+  const res = spawnSync(cmd, args, { cwd: root, stdio: "inherit", shell })
   if (res.error) throw res.error
   if (res.status !== 0) process.exit(res.status ?? 1)
 }

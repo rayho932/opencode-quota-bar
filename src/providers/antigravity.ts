@@ -22,6 +22,26 @@ export interface AntigravityFetchOptions {
   fetchUsageImpl?: (agyPath: string, opts?: { timeoutMs?: number }) => Promise<RawBridgeReport>
 }
 
+export interface AntigravityPollPolicy {
+  lastFetchedAt: number
+  now: number
+  intervalMs: number
+  autoRefresh?: boolean
+  force?: boolean
+}
+
+/**
+ * Antigravity quota is read by spawning the official `agy` CLI, so it must not
+ * poll like an HTTP endpoint. Auto-refresh is opt-out and rate-limited to at
+ * least one minute; explicit refreshes (tool/RPC) always bypass the throttle.
+ */
+export function isAntigravityPollDue(policy: AntigravityPollPolicy): boolean {
+  if (policy.force) return true
+  if (policy.autoRefresh === false) return false
+  const interval = Math.max(60_000, policy.intervalMs)
+  return policy.lastFetchedAt <= 0 || policy.now - policy.lastFetchedAt >= interval
+}
+
 function pctTone(remainingPct: number | null): PillTone | undefined {
   if (remainingPct == null) return undefined
   if (remainingPct <= 10) return "danger"
