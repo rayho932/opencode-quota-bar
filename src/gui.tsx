@@ -312,10 +312,6 @@ export default Plugin.define({
               when={!manageMode()}
               fallback={
                 <div style={{ display: "flex", "flex-direction": "column", gap: "6px" }}>
-                  <div style={{ opacity: "0.65", "font-size": "11px" }}>
-                    点击右侧按钮连续切换，不关闭窗口：
-                  </div>
-
                   <Show
                     when={detectedProviderIds().length > 0}
                     fallback={
