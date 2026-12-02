@@ -6,6 +6,8 @@ A real-time API remaining quota & balance monitor plugin built natively for **Op
 
 Watch your **DeepSeek** balance, **Antigravity Bridge (`agy`)** quota windows, and **OpenCode built-in free model** rate-limit status right in the OpenCode Desktop composer bar — **0 tokens consumed to view**.
 
+![opencode-quota demo](./demo.png)
+
 ---
 
 ## Features
@@ -39,6 +41,20 @@ Watch your **DeepSeek** balance, **Antigravity Bridge (`agy`)** quota windows, a
 ---
 
 ## Installation
+
+### Option 1: Install Automatically with Your AI Agent (Recommended)
+
+Paste the following prompt directly into OpenCode (or any coding agent):
+
+```text
+Install the OpenCode v2 plugin https://github.com/rayho932/opencode-quota:
+1. Clone it to ~/.config/opencode/local-plugins/opencode-quota (or my plugins folder).
+2. Run `npm install && npm run build` inside the cloned directory.
+3. Back up ~/.config/opencode/opencode.json, add the cloned directory's absolute path (using forward slashes) to the `plugins` array, and verify the JSON is valid.
+4. Tell me when it's ready so I can run `/reload` in OpenCode.
+```
+
+### Option 2: Manual Installation
 
 1. Clone this repository and build the Desktop GUI bundle:
 

@@ -6,6 +6,8 @@
 
 直接在 OpenCode 输入框上方常驻展示 **DeepSeek 官方余额**、**Antigravity Bridge (`agy`) 剩余窗口额度** 与 **OpenCode 内置免费模型限流状态**——**查看额度 0 token 消耗**。
 
+![opencode-quota 效果预览](./demo.png)
+
 ---
 
 ## 核心特性
@@ -39,6 +41,20 @@
 ---
 
 ## 安装与配置
+
+### 方式一：让你的 AI Agent 自动安装（推荐）
+
+直接把下面这段指令发给你的 OpenCode（或任意 Coding Agent）：
+
+```text
+帮我安装 OpenCode v2 插件 https://github.com/rayho932/opencode-quota：
+1. 将仓库克隆到 ~/.config/opencode/local-plugins/opencode-quota（或我的本地插件目录）。
+2. 在插件目录中运行 `npm install && npm run build`。
+3. 先备份 ~/.config/opencode/opencode.json，再把插件绝对路径（使用正斜杠）添加到 `plugins` 数组并校验 JSON 合法性。
+4. 完成后提醒我在 OpenCode 中执行 `/reload`。
+```
+
+### 方式二：手动安装
 
 1. 克隆仓库并构建 Desktop GUI 产物：
 
