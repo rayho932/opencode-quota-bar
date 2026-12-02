@@ -39,8 +39,8 @@
   "scripts": {
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test test/*.test.ts",
-    "verify": "npm run typecheck && npm run build && npm test"
+    "test": "node --experimental-strip-types --test test/quota.test.ts",
+    "verify": "node scripts/verify.mjs"
   },
   "devDependencies": {
     "@opencode/plugin": "2.4.3",

@@ -62,9 +62,16 @@ export function resolveAgyBinary(explicitPath?: string): string | null {
 export function resolveBridgeUsagePath(explicitPath?: string): string | null {
   const candidates: string[] = []
   if (explicitPath?.trim()) candidates.push(explicitPath.trim())
-  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config")
+  const home = os.homedir()
+  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, ".config")
+  const xdgCache = process.env.XDG_CACHE_HOME || path.join(home, ".cache")
+  const xdgData = process.env.XDG_DATA_HOME || path.join(home, ".local", "share")
+
   candidates.push(path.join(xdgConfig, "opencode", "local-plugins", "opencode-antigravity-bridge", "usage.mjs"))
-  candidates.push(path.join(os.homedir(), ".config", "opencode", "local-plugins", "opencode-antigravity-bridge", "usage.mjs"))
+  candidates.push(path.join(home, ".config", "opencode", "local-plugins", "opencode-antigravity-bridge", "usage.mjs"))
+  candidates.push(path.join(xdgConfig, "opencode", "node_modules", "opencode-antigravity-bridge", "usage.mjs"))
+  candidates.push(path.join(xdgCache, "opencode", "node_modules", "opencode-antigravity-bridge", "usage.mjs"))
+  candidates.push(path.join(xdgData, "opencode", "node_modules", "opencode-antigravity-bridge", "usage.mjs"))
 
   for (const candidate of candidates) {
     if (candidate && fs.existsSync(candidate)) return candidate
