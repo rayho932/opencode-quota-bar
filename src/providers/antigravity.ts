@@ -1,25 +1,13 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { pathToFileURL } from "node:url"
+import { readAgyUsage, type AgyUsageReport } from "./agy-usage.ts"
 import { formatPct, type PillTone, type ProviderQuota, type QuotaDetailItem } from "../types.ts"
-
-interface RawBridgeWindow {
-  name?: unknown
-  used?: unknown
-  span?: unknown
-  resetsAt?: unknown
-}
-
-interface RawBridgeReport {
-  windows?: RawBridgeWindow[]
-}
 
 export interface AntigravityFetchOptions {
   agyPath?: string
-  bridgeUsageModulePath?: string
   timeoutMs?: number
-  fetchUsageImpl?: (agyPath: string, opts?: { timeoutMs?: number }) => Promise<RawBridgeReport>
+  fetchUsageImpl?: (agyPath: string, opts?: { timeoutMs?: number }) => Promise<AgyUsageReport>
 }
 
 export interface AntigravityPollPolicy {
@@ -79,27 +67,7 @@ export function resolveAgyBinary(explicitPath?: string): string | null {
   return null
 }
 
-export function resolveBridgeUsagePath(explicitPath?: string): string | null {
-  const candidates: string[] = []
-  if (explicitPath?.trim()) candidates.push(explicitPath.trim())
-  const home = os.homedir()
-  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, ".config")
-  const xdgCache = process.env.XDG_CACHE_HOME || path.join(home, ".cache")
-  const xdgData = process.env.XDG_DATA_HOME || path.join(home, ".local", "share")
-
-  candidates.push(path.join(xdgConfig, "opencode", "local-plugins", "opencode-antigravity-bridge", "usage.mjs"))
-  candidates.push(path.join(home, ".config", "opencode", "local-plugins", "opencode-antigravity-bridge", "usage.mjs"))
-  candidates.push(path.join(xdgConfig, "opencode", "node_modules", "opencode-antigravity-bridge", "usage.mjs"))
-  candidates.push(path.join(xdgCache, "opencode", "node_modules", "opencode-antigravity-bridge", "usage.mjs"))
-  candidates.push(path.join(xdgData, "opencode", "node_modules", "opencode-antigravity-bridge", "usage.mjs"))
-
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) return candidate
-  }
-  return null
-}
-
-export function normalizeAntigravityReport(raw: RawBridgeReport | null | undefined): ProviderQuota {
+export function normalizeAntigravityReport(raw: AgyUsageReport | null | undefined): ProviderQuota {
   const rawWindows = Array.isArray(raw?.windows) ? raw.windows : []
   const parsed = rawWindows
     .filter((w) => w && typeof w === "object" && typeof w.name === "string" && w.name.trim().length > 0)
@@ -176,27 +144,12 @@ export async function fetchAntigravityQuota(options: AntigravityFetchOptions = {
   if (!agyPath) return unavailable("未找到 agy CLI")
 
   try {
-    let report: RawBridgeReport
-    if (options.fetchUsageImpl) {
-      report = await options.fetchUsageImpl(agyPath, { timeoutMs: options.timeoutMs })
-    } else {
-      const modulePath = resolveBridgeUsagePath(options.bridgeUsageModulePath)
-      if (!modulePath) return unavailable("未找到 opencode-antigravity-bridge/usage.mjs")
-      const mod = (await import(pathToFileURL(modulePath).href)) as {
-        fetchUsage?: (agy: string, opts?: { timeoutMs?: number }) => Promise<RawBridgeReport>
-      }
-      if (typeof mod.fetchUsage !== "function") {
-        return {
-          ...unavailable("bridge usage 模块缺少 fetchUsage"),
-          status: "error",
-          tone: "warning",
-        }
-      }
-      report = await mod.fetchUsage(agyPath, { timeoutMs: options.timeoutMs ?? 15_000 })
-    }
+    const report = options.fetchUsageImpl
+      ? await options.fetchUsageImpl(agyPath, { timeoutMs: options.timeoutMs })
+      : await readAgyUsage(agyPath, { timeoutMs: options.timeoutMs })
     return normalizeAntigravityReport(report)
   } catch (err) {
-    const message = err instanceof Error && err.message ? err.message : "agy 额度查询失败"
+    const message = err instanceof Error && err.message ? err.message : "agy /usage 查询失败"
     return {
       ...unavailable(message.slice(0, 160)),
       status: "error",

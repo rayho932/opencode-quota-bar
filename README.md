@@ -14,9 +14,9 @@ Real-time API remaining quota & balance status pill for **OpenCode Desktop v2** 
 
 ## Antigravity polling (safe default)
 
-Antigravity quota is read by spawning the official `agy` CLI, not by polling an HTTP endpoint. To avoid looking like an automated loop, it refreshes on a slow cadence and reuses the last snapshot in between:
+Antigravity quota is read through the official CLI (`agy -p "/usage" --output-format json`), not an HTTP endpoint and not a bridge. To avoid looking like an automated loop, it refreshes on a slow cadence and reuses the last snapshot in between:
 
-- `antigravityRefreshIntervalMs` — default `900000` (15 min), minimum `60000`
+- `antigravityRefreshIntervalMs` — default `1800000` (30 min), minimum `60000`
 - `antigravityAutoRefresh: false` — disable background refreshes entirely; only `/quota` and `quota_status({ refresh: true })` will spawn `agy`
 
 ```json
@@ -24,7 +24,7 @@ Antigravity quota is read by spawning the official `agy` CLI, not by polling an 
   "plugins": [
     {
       "package": "github:rayho932/opencode-quota-bar#main",
-      "options": { "antigravityRefreshIntervalMs": 900000 }
+      "options": { "antigravityRefreshIntervalMs": 1800000 }
     }
   ]
 }

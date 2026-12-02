@@ -111,10 +111,9 @@ const plugin: Plugin.Plugin = {
   async setup(ctx) {
     const opts = ctx.options ?? {}
     const refreshIntervalMs = numberOption(opts.refreshIntervalMs, 120_000)
-    const antigravityRefreshIntervalMs = numberOption(opts.antigravityRefreshIntervalMs, 15 * 60_000)
+    const antigravityRefreshIntervalMs = numberOption(opts.antigravityRefreshIntervalMs, 30 * 60_000)
     const antigravityAutoRefresh = opts.antigravityAutoRefresh !== false
     const agyPath = stringOption(opts.agyPath)
-    const bridgeUsageModulePath = stringOption(opts.bridgeUsageModulePath)
     const deepseekBaseUrl = stringOption(opts.deepseekBaseUrl)
     const openrouterBaseUrl = stringOption(opts.openrouterBaseUrl)
     const siliconflowBaseUrl = stringOption(opts.siliconflowBaseUrl)
@@ -208,7 +207,7 @@ const plugin: Plugin.Plugin = {
         })
         if (due) {
           tasks.push(
-            fetchAntigravityQuota({ agyPath, bridgeUsageModulePath }).then((quota) => {
+            fetchAntigravityQuota({ agyPath }).then((quota) => {
               forceAntigravityRefresh = false
               // Failed probes keep the previous successful snapshot.
               if (quota.status === "ok") {

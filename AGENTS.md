@@ -6,7 +6,7 @@ Real-time API quota monitor plugin for **OpenCode Desktop v2** (`DeepSeek` balan
 - `src/rpc.ts` — Typed RPC contract (`./rpc`) shared between Server and Desktop GUI.
 - `src/index.ts` — OpenCode Server plugin (`.`): resolves credentials in-memory, polls/refreshes quotas, emits RPC events, exposes `quota_status` tool & `/quota` command.
 - `src/gui.tsx` — OpenCode Desktop GUI plugin (`./gui-experimental`): live `ComposerPill` status + breakdown dropdown + manual refresh command.
-- `src/providers/` — Provider quota fetchers (`http-balance.ts`, `antigravity.ts`, `passive-observer.ts`).
+- `src/providers/` — Provider quota fetchers (`http-balance.ts`, `antigravity.ts` + `agy-usage.ts`, `passive-observer.ts`).
 - `src/service.ts` — Single-flight cache, debounced auto-refresh, and state publisher.
 - `src/types.ts` — Shared snapshot types and display formatters.
 - `test/` — Unit tests (`node --experimental-strip-types --test`).

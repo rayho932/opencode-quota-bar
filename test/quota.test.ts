@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { isAntigravityPollDue, normalizeAntigravityReport } from "../src/providers/antigravity.ts"
+import { parseAgyUsageReport } from "../src/providers/agy-usage.ts"
 import {
   fetchCustomProviderQuota,
   parseDeepSeekQuota,
@@ -79,6 +80,46 @@ test("normalizeAntigravityReport & PassiveQuotaObserver cover AGY, OpenCode free
   const rls = observer.getRateLimitProviderQuotas(now)
   assert.equal(rls.length, 1)
   assert.equal(rls[0]?.summary, "OAI 45/50")
+})
+
+test("parseAgyUsageReport reads the official agy /usage JSON shape", () => {
+  const report = parseAgyUsageReport(
+    JSON.stringify({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [
+                { window: "weekly", name: "Weekly Limit Remaining", remaining_fraction: 0.86113440990448, reset_time: "2026-12-09T18:06:43Z" },
+                { window: "5h", name: "Five Hour Limit Remaining", remaining_fraction: 0.44611746072769165, reset_time: "2026-12-02T23:06:43Z" },
+              ],
+            },
+            {
+              name: "Claude and GPT models",
+              buckets: [
+                { window: "weekly", name: "Weekly Limit Remaining", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+  )
+
+  assert.equal(report.windows.length, 3)
+  assert.equal(report.windows[0]?.name, "Gemini Models · 7 days")
+  assert.equal(report.windows[0]?.used, 13.9)
+  assert.equal(report.windows[1]?.name, "Gemini Models · 5 hours")
+  assert.equal(report.windows[1]?.used, 55.4)
+  assert.equal(report.windows[2]?.resetsAt, undefined)
+
+  const normalized = normalizeAntigravityReport(report)
+  assert.equal(normalized.summary, "AGY 45%")
+
+  assert.throws(() => parseAgyUsageReport('{"status":"ERROR","response":"boom"}'), /boom/)
 })
 
 test("isAntigravityPollDue throttles the agy CLI spawn and honors force", () => {
