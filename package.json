@@ -1,7 +1,13 @@
 {
   "name": "opencode-quota",
   "version": "0.1.0",
-  "description": "Real-time DeepSeek balance and Antigravity quota monitor plugin for OpenCode Desktop v2",
+  "description": "Real-time DeepSeek balance, Antigravity quota, and OpenCode free model monitor plugin for OpenCode Desktop v2",
+  "license": "MIT",
+  "homepage": "https://github.com/rayho932/opencode-quota",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rayho932/opencode-quota.git"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
