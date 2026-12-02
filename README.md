@@ -17,20 +17,20 @@ Real-time API remaining quota & balance status pill for **OpenCode Desktop v2** 
 ### CLI (Recommended)
 
 ```sh
-opencode plugin add github:rayho932/opencode-quota#main
+opencode plugin add github:rayho932/opencode-quota-bar#main
 ```
 
 ### Or Paste to OpenCode
 
 ```text
-Install github:rayho932/opencode-quota#main via `opencode plugin add github:rayho932/opencode-quota#main`, then remind me to run `/reload`.
+Install github:rayho932/opencode-quota-bar#main via `opencode plugin add github:rayho932/opencode-quota-bar#main`, then remind me to run `/reload`.
 ```
 
 ### Or Manual (`~/.config/opencode/opencode.json`)
 
 ```json
 {
-  "plugins": ["github:rayho932/opencode-quota#main"]
+  "plugins": ["github:rayho932/opencode-quota-bar#main"]
 }
 ```
 
@@ -43,7 +43,7 @@ Then run `/reload` in OpenCode.
 {
   "plugins": [
     {
-      "package": "github:rayho932/opencode-quota#main",
+      "package": "github:rayho932/opencode-quota-bar#main",
       "options": {
         "refreshIntervalMs": 120000,
         "customProviders": [

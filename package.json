@@ -6,10 +6,10 @@
   "publishConfig": {
     "access": "public"
   },
-  "homepage": "https://github.com/rayho932/opencode-quota",
+  "homepage": "https://github.com/rayho932/opencode-quota-bar",
   "repository": {
     "type": "git",
-    "url": "https://github.com/rayho932/opencode-quota.git"
+    "url": "https://github.com/rayho932/opencode-quota-bar.git"
   },
   "keywords": [
     "opencode",

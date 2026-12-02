@@ -38,6 +38,7 @@ const preferencesSchema = {
   properties: {
     hiddenProviders: { type: "array", items: { type: "string" } },
     pillHiddenProviders: { type: "array", items: { type: "string" } },
+    pillPinnedProviders: { type: "array", items: { type: "string" } },
   },
   required: ["hiddenProviders", "pillHiddenProviders"],
   additionalProperties: true,

@@ -17,20 +17,20 @@
 ### 一条命令安装（推荐）
 
 ```sh
-opencode plugin add github:rayho932/opencode-quota#main
+opencode plugin add github:rayho932/opencode-quota-bar#main
 ```
 
 ### 或者直接发给 OpenCode 安装
 
 ```text
-运行 `opencode plugin add github:rayho932/opencode-quota#main` 安装额度插件，装完提醒我执行 `/reload`。
+运行 `opencode plugin add github:rayho932/opencode-quota-bar#main` 安装额度插件，装完提醒我执行 `/reload`。
 ```
 
 ### 或者手动写入 `~/.config/opencode/opencode.json`
 
 ```json
 {
-  "plugins": ["github:rayho932/opencode-quota#main"]
+  "plugins": ["github:rayho932/opencode-quota-bar#main"]
 }
 ```
 
@@ -43,7 +43,7 @@ opencode plugin add github:rayho932/opencode-quota#main
 {
   "plugins": [
     {
-      "package": "github:rayho932/opencode-quota#main",
+      "package": "github:rayho932/opencode-quota-bar#main",
       "options": {
         "refreshIntervalMs": 120000,
         "customProviders": [

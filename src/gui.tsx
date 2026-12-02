@@ -1,5 +1,5 @@
-import { createSignal, onCleanup } from "solid-js"
-import { Command, ComposerPill, Plugin, type ComposerPillRow, type IconName } from "@opencode/plugin/gui"
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js"
+import { Command, ComposerPill, Plugin, type IconName } from "@opencode/plugin/gui"
 import { QuotaRpc } from "./rpc.ts"
 import {
   computePillLabel,
@@ -18,6 +18,13 @@ function toneIcon(tone: PillTone | undefined): IconName {
   if (tone === "warning") return "warning"
   if (tone === "success") return "circle-check"
   return "info"
+}
+
+function toneColor(tone: PillTone | undefined): string {
+  if (tone === "danger") return "var(--icon-critical-base, #ef4444)"
+  if (tone === "warning") return "var(--icon-warning-base, #eab308)"
+  if (tone === "success") return "var(--icon-success-base, #22c55e)"
+  return "currentColor"
 }
 
 function formatTimeHHMMSS(iso: string | null): string {
@@ -41,32 +48,40 @@ type ProviderVisibility = "pill_and_list" | "list_only" | "hidden"
 
 function getVisibility(providerId: string, autoShowInPill: boolean, prefs: DisplayPreferences): ProviderVisibility {
   if (prefs.hiddenProviders.includes(providerId)) return "hidden"
-  if (prefs.pillHiddenProviders.includes(providerId) || !autoShowInPill) {
-    return prefs.pillHiddenProviders.includes(providerId) ? "list_only" : "pill_and_list"
-  }
+  if (prefs.pillHiddenProviders.includes(providerId)) return "list_only"
+  const pinned = prefs.pillPinnedProviders ?? []
+  if (!autoShowInPill && !pinned.includes(providerId)) return "list_only"
   return "pill_and_list"
 }
 
-function cycleVisibility(providerId: string, prefs: DisplayPreferences): DisplayPreferences {
+function cycleVisibility(
+  providerId: string,
+  autoShowInPill: boolean,
+  prefs: DisplayPreferences,
+): DisplayPreferences {
+  const current = getVisibility(providerId, autoShowInPill, prefs)
   const hidden = new Set(prefs.hiddenProviders)
   const pillHidden = new Set(prefs.pillHiddenProviders)
+  const pillPinned = new Set(prefs.pillPinnedProviders ?? [])
 
-  if (hidden.has(providerId)) {
-    // hidden -> pill_and_list
+  if (current === "pill_and_list") {
     hidden.delete(providerId)
+    pillPinned.delete(providerId)
+    pillHidden.add(providerId)
+  } else if (current === "list_only") {
     pillHidden.delete(providerId)
-  } else if (pillHidden.has(providerId)) {
-    // list_only -> hidden
-    pillHidden.delete(providerId)
+    pillPinned.delete(providerId)
     hidden.add(providerId)
   } else {
-    // pill_and_list -> list_only
-    pillHidden.add(providerId)
+    hidden.delete(providerId)
+    pillHidden.delete(providerId)
+    if (!autoShowInPill) pillPinned.add(providerId)
   }
 
   return {
     hiddenProviders: Array.from(hidden),
     pillHiddenProviders: Array.from(pillHidden),
+    pillPinnedProviders: Array.from(pillPinned),
   }
 }
 
@@ -89,7 +104,6 @@ export default Plugin.define({
     const [snapshot, setSnapshot] = createSignal<QuotaSnapshot>(emptySnapshot())
     const [nowMs, setNowMs] = createSignal(Date.now())
     const [reconnecting, setReconnecting] = createSignal(false)
-    const [manageMode, setManageMode] = createSignal(false)
 
     let stopEvents: (() => void) | undefined
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined
@@ -141,7 +155,6 @@ export default Plugin.define({
         const res = await ctx.client.rpc(QuotaRpc).getSnapshot({})
         applySnapshot(res)
       } catch {
-        // Server may be reloading; drop stale listener and retry quickly with backoff.
         stopEvents?.()
         stopEvents = undefined
         scheduleReconnect()
@@ -231,130 +244,357 @@ export default Plugin.define({
       order: 20,
       show: () => {
         const snap = snapshot()
-        const now = nowMs()
-        const rows: ComposerPillRow[] = []
-
-        if (manageMode()) {
-          const detected = snap.providers.filter(isProviderActive)
-          if (detected.length === 0) {
-            rows.push({
-              id: "manage-empty",
-              label: "暂未检测到可用平台",
-              detail: "请先在 OpenCode 绑定 API 或点击刷新",
-              icon: "info",
-            })
-          } else {
-            for (const p of detected) {
-              const vis = getVisibility(p.id, p.autoShowInPill, snap.preferences)
-              const stateText =
-                vis === "hidden" ? "○ 已隐藏（点击恢复）" : vis === "list_only" ? "◐ 仅列表显示" : "● 状态栏 + 列表"
-              rows.push({
-                id: `toggle-${p.id}`,
-                label: p.name,
-                detail: stateText,
-                icon: vis === "hidden" ? "circle-x" : vis === "list_only" ? "info" : "circle-check",
-                tone: vis === "hidden" ? undefined : "success",
-                run: () => void updatePreferences(cycleVisibility(p.id, snap.preferences)),
-              })
-            }
-          }
-
-          rows.push({
-            id: "manage-reset",
-            label: "恢复默认显示",
-            detail: "全部自动适配",
-            icon: "refresh",
-            run: () => void updatePreferences({ hiddenProviders: [], pillHiddenProviders: [] }),
-          })
-
-          rows.push({
-            id: "manage-done",
-            label: "完成设置",
-            detail: "返回额度视图",
-            icon: "circle-check",
-            tone: "success",
-            run: () => setManageMode(false),
-          })
-        } else {
-          const visible = getVisibleProviders(snap)
-
-          if (visible.length === 0) {
-            rows.push({
-              id: "quota-empty",
-              label: snap.refreshing ? "正在探测已配置的 API..." : "未检测到已配置的额度来源",
-              detail: "支持 DeepSeek / OpenRouter / SiliconFlow / Moonshot / AGY / 免费模型",
-              icon: "info",
-            })
-          } else {
-            for (const p of visible) {
-              if (p.items.length > 0) {
-                for (const item of p.items) {
-                  const countdown = formatCountdown(item.resetsAt, now)
-                  const staleTag = p.stale ? "缓存" : ""
-                  const detail = [item.detail, countdown, staleTag].filter(Boolean).join(" · ")
-                  rows.push({
-                    id: `${p.id}:${item.id}`,
-                    label: item.label,
-                    detail,
-                    icon: toneIcon(item.tone ?? p.tone),
-                    tone: item.tone ?? p.tone,
-                  })
-                }
-              } else {
-                rows.push({
-                  id: `${p.id}:status`,
-                  label: p.name,
-                  detail: p.error ?? p.summary ?? "暂不可用",
-                  icon: toneIcon(p.tone ?? "warning"),
-                  tone: p.tone ?? "warning",
-                })
-              }
-            }
-          }
-
-          if (reconnecting()) {
-            rows.push({
-              id: "rpc-reconnecting",
-              label: "连接恢复中...",
-              detail: "服务重载后将自动重连",
-              icon: "refresh",
-              tone: "warning",
-              run: () => void syncSnapshot(true),
-            })
-          }
-
-          rows.push({
-            id: "updated-at",
-            label: snap.refreshing ? "正在刷新..." : "上次刷新",
-            detail: formatTimeHHMMSS(snap.updatedAt),
-            icon: "clock",
-          })
-
-          rows.push({
-            id: "refresh-now",
-            label: snap.refreshing ? "刷新中..." : "立即刷新额度",
-            detail: "/quota",
-            icon: "refresh",
-            run: () => void triggerRefresh(false),
-          })
-
-          rows.push({
-            id: "manage-display",
-            label: "自定义显示项",
-            detail: "选择状态栏/列表展示内容",
-            icon: "sliders",
-            run: () => setManageMode(true),
-          })
-        }
-
         const pillIcon: IconName = snap.refreshing || reconnecting() ? "refresh" : "window-analytics"
         return {
           icon: pillIcon,
           label: computePillLabel(snap),
           tone: computePillTone(snap),
-          title: manageMode() ? "自定义额度显示项" : ctx.t("pill.title"),
-          rows,
+          title: ctx.t("pill.title"),
         }
+      },
+      menu: () => {
+        const [manageMode, setManageMode] = createSignal(false)
+
+        const visibleProviderIds = createMemo(() => getVisibleProviders(snapshot()).map((p) => p.id))
+        const detectedProviderIds = createMemo(() =>
+          snapshot()
+            .providers.filter(isProviderActive)
+            .map((p) => p.id),
+        )
+
+        const findProvider = (id: string) => snapshot().providers.find((p) => p.id === id)
+
+        return (
+          <div
+            style={{
+              display: "flex",
+              "flex-direction": "column",
+              gap: "8px",
+              padding: "6px 8px",
+              "font-size": "12px",
+              "line-height": "1.4",
+            }}
+          >
+            {/* Header */}
+            <div
+              style={{
+                display: "flex",
+                "align-items": "center",
+                "justify-content": "space-between",
+                gap: "8px",
+                "padding-bottom": "6px",
+                "border-bottom": "1px solid rgba(128, 128, 128, 0.2)",
+              }}
+            >
+              <span style={{ "font-weight": "600", "font-size": "12px" }}>
+                {manageMode() ? "自定义显示项" : ctx.t("pill.title")}
+              </span>
+              <div style={{ display: "flex", "align-items": "center", gap: "2px" }}>
+                <ctx.ui.IconButton
+                  icon="refresh"
+                  size="small"
+                  label={ctx.t("command.refresh")}
+                  busy={snapshot().refreshing}
+                  onClick={() => void triggerRefresh(false)}
+                />
+                <ctx.ui.IconButton
+                  icon="sliders"
+                  size="small"
+                  label="自定义显示项"
+                  pressed={manageMode()}
+                  onClick={() => setManageMode((v) => !v)}
+                />
+              </div>
+            </div>
+
+            {/* Content */}
+            <Show
+              when={!manageMode()}
+              fallback={
+                <div style={{ display: "flex", "flex-direction": "column", gap: "6px" }}>
+                  <div style={{ opacity: "0.65", "font-size": "11px" }}>
+                    点击右侧按钮连续切换，不关闭窗口：
+                  </div>
+
+                  <Show
+                    when={detectedProviderIds().length > 0}
+                    fallback={
+                      <div style={{ opacity: "0.7", padding: "6px 0" }}>
+                        暂未检测到可用平台，请先绑定 API 或点击右上角刷新。
+                      </div>
+                    }
+                  >
+                    <For each={detectedProviderIds()}>
+                      {(id) => {
+                        const provider = () => findProvider(id)
+                        const visibility = () => {
+                          const p = provider()
+                          return p ? getVisibility(p.id, p.autoShowInPill, snapshot().preferences) : "hidden"
+                        }
+                        const stateLabel = () => {
+                          const vis = visibility()
+                          if (vis === "hidden") return "○ 已隐藏"
+                          if (vis === "list_only") return "◐ 仅列表"
+                          return "● 状态栏+列表"
+                        }
+                        return (
+                          <div
+                            style={{
+                              display: "flex",
+                              "align-items": "center",
+                              "justify-content": "space-between",
+                              gap: "8px",
+                              padding: "2px 0",
+                            }}
+                          >
+                            <span
+                              style={{
+                                overflow: "hidden",
+                                "text-overflow": "ellipsis",
+                                "white-space": "nowrap",
+                                opacity: visibility() === "hidden" ? "0.55" : "1",
+                              }}
+                            >
+                              {provider()?.name ?? id}
+                            </span>
+                            <ctx.ui.Button
+                              size="small"
+                              variant={visibility() === "hidden" ? "ghost-muted" : "neutral"}
+                              onClick={() => {
+                                const p = provider()
+                                if (!p) return
+                                void updatePreferences(
+                                  cycleVisibility(p.id, p.autoShowInPill, snapshot().preferences),
+                                )
+                              }}
+                            >
+                              {stateLabel()}
+                            </ctx.ui.Button>
+                          </div>
+                        )
+                      }}
+                    </For>
+                  </Show>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      "align-items": "center",
+                      "justify-content": "space-between",
+                      gap: "8px",
+                      "padding-top": "6px",
+                      "border-top": "1px solid rgba(128, 128, 128, 0.2)",
+                    }}
+                  >
+                    <ctx.ui.Button
+                      size="small"
+                      variant="ghost-muted"
+                      onClick={() =>
+                        void updatePreferences({
+                          hiddenProviders: [],
+                          pillHiddenProviders: [],
+                          pillPinnedProviders: [],
+                        })
+                      }
+                    >
+                      恢复默认
+                    </ctx.ui.Button>
+                    <ctx.ui.Button size="small" variant="contrast" onClick={() => setManageMode(false)}>
+                      完成
+                    </ctx.ui.Button>
+                  </div>
+                </div>
+              }
+            >
+              <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
+                <Show
+                  when={visibleProviderIds().length > 0}
+                  fallback={
+                    <div style={{ opacity: "0.7", padding: "6px 0" }}>
+                      {snapshot().refreshing
+                        ? "正在探测已配置的 API..."
+                        : "未检测到已配置的额度来源（支持 DeepSeek / OpenRouter / SiliconFlow / Moonshot / AGY / 免费模型）"}
+                    </div>
+                  }
+                >
+                  <For each={visibleProviderIds()}>
+                    {(providerId) => {
+                      const p = () => findProvider(providerId)
+                      const itemIds = createMemo(() => (p()?.items ?? []).map((item) => item.id))
+                      const findItem = (itemId: string) => p()?.items.find((item) => item.id === itemId)
+                      return (
+                        <Show when={p()}>
+                          {(provider) => (
+                            <div style={{ display: "flex", "flex-direction": "column", gap: "6px" }}>
+                              <Show
+                                when={itemIds().length > 0}
+                                fallback={
+                                  <div
+                                    style={{
+                                      display: "flex",
+                                      "align-items": "center",
+                                      "justify-content": "space-between",
+                                      gap: "8px",
+                                    }}
+                                  >
+                                    <div style={{ display: "flex", "align-items": "center", gap: "6px", "min-width": "0" }}>
+                                      <span
+                                        style={{
+                                          color: toneColor(provider().tone ?? "warning"),
+                                          display: "inline-flex",
+                                          "flex-shrink": "0",
+                                        }}
+                                      >
+                                        <ctx.ui.Icon name={toneIcon(provider().tone ?? "warning")} size="small" />
+                                      </span>
+                                      <span style={{ "font-weight": "500" }}>{provider().name}</span>
+                                    </div>
+                                    <span style={{ opacity: "0.72", "font-size": "11px" }}>
+                                      {provider().error ?? provider().summary ?? "暂不可用"}
+                                    </span>
+                                  </div>
+                                }
+                              >
+                                <For each={itemIds()}>
+                                  {(itemId) => {
+                                    const item = () => findItem(itemId)
+                                    const itemTone = () => item()?.tone ?? provider().tone
+                                    const detailText = () => {
+                                      const cur = item()
+                                      if (!cur) return ""
+                                      const countdown = formatCountdown(cur.resetsAt, nowMs())
+                                      const staleTag = provider().stale ? "缓存" : ""
+                                      return [cur.detail, countdown, staleTag].filter(Boolean).join(" · ")
+                                    }
+                                    const pct = () => {
+                                      const val = item()?.remainingPct
+                                      return val != null ? Math.max(0, Math.min(100, val)) : null
+                                    }
+                                    return (
+                                      <div style={{ display: "flex", "flex-direction": "column", gap: "4px" }}>
+                                        <div
+                                          style={{
+                                            display: "flex",
+                                            "align-items": "center",
+                                            "justify-content": "space-between",
+                                            gap: "8px",
+                                          }}
+                                        >
+                                          <div
+                                            style={{
+                                              display: "flex",
+                                              "align-items": "center",
+                                              gap: "6px",
+                                              "min-width": "0",
+                                            }}
+                                          >
+                                            <span
+                                              style={{
+                                                color: toneColor(itemTone()),
+                                                display: "inline-flex",
+                                                "flex-shrink": "0",
+                                              }}
+                                            >
+                                              <ctx.ui.Icon name={toneIcon(itemTone())} size="small" />
+                                            </span>
+                                            <span
+                                              style={{
+                                                "font-weight": "500",
+                                                overflow: "hidden",
+                                                "text-overflow": "ellipsis",
+                                                "white-space": "nowrap",
+                                              }}
+                                            >
+                                              {item()?.label ?? ""}
+                                            </span>
+                                          </div>
+                                          <span
+                                            style={{
+                                              opacity: "0.75",
+                                              "font-size": "11px",
+                                              "white-space": "nowrap",
+                                              "font-variant-numeric": "tabular-nums",
+                                            }}
+                                          >
+                                            {detailText()}
+                                          </span>
+                                        </div>
+
+                                        <Show when={pct() !== null}>
+                                          <div
+                                            style={{
+                                              height: "3px",
+                                              "border-radius": "999px",
+                                              background: "rgba(128, 128, 128, 0.2)",
+                                              overflow: "hidden",
+                                            }}
+                                          >
+                                            <div
+                                              style={{
+                                                height: "100%",
+                                                width: `${pct() ?? 0}%`,
+                                                background: toneColor(itemTone()),
+                                                transition: "width 180ms ease",
+                                              }}
+                                            />
+                                          </div>
+                                        </Show>
+                                      </div>
+                                    )
+                                  }}
+                                </For>
+                              </Show>
+                            </div>
+                          )}
+                        </Show>
+                      )
+                    }}
+                  </For>
+                </Show>
+
+                <Show when={reconnecting()}>
+                  <div
+                    style={{
+                      display: "flex",
+                      "align-items": "center",
+                      "justify-content": "space-between",
+                      gap: "8px",
+                      padding: "4px 6px",
+                      "border-radius": "6px",
+                      background: "rgba(234, 179, 8, 0.12)",
+                    }}
+                  >
+                    <span style={{ color: toneColor("warning"), "font-size": "11px" }}>连接恢复中...</span>
+                    <ctx.ui.Button size="small" variant="ghost" onClick={() => void syncSnapshot(true)}>
+                      重连
+                    </ctx.ui.Button>
+                  </div>
+                </Show>
+
+                {/* Footer */}
+                <div
+                  style={{
+                    display: "flex",
+                    "align-items": "center",
+                    "justify-content": "space-between",
+                    gap: "8px",
+                    "padding-top": "6px",
+                    "border-top": "1px solid rgba(128, 128, 128, 0.2)",
+                    "font-size": "11px",
+                    opacity: "0.75",
+                  }}
+                >
+                  <span style={{ "font-variant-numeric": "tabular-nums" }}>
+                    {snapshot().refreshing
+                      ? "正在刷新..."
+                      : `上次刷新 ${formatTimeHHMMSS(snapshot().updatedAt)}`}
+                  </span>
+                  <span>/quota</span>
+                </div>
+              </div>
+            </Show>
+          </div>
+        )
       },
     })
   },

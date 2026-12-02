@@ -30,6 +30,7 @@ export interface ProviderQuota {
 export interface DisplayPreferences {
   hiddenProviders: string[]
   pillHiddenProviders: string[]
+  pillPinnedProviders?: string[]
 }
 
 export interface CustomProviderConfig {
@@ -121,7 +122,8 @@ export function getPillProviders(snapshot: QuotaSnapshot, pillOverride?: string[
     return visible.filter((p) => allowed.has(p.id))
   }
   const pillHidden = new Set(snapshot.preferences.pillHiddenProviders)
-  return visible.filter((p) => p.autoShowInPill && !pillHidden.has(p.id))
+  const pillPinned = new Set(snapshot.preferences.pillPinnedProviders ?? [])
+  return visible.filter((p) => (p.autoShowInPill || pillPinned.has(p.id)) && !pillHidden.has(p.id))
 }
 
 export function computePillLabel(snapshot: QuotaSnapshot, pillOverride?: string[] | null): string {
@@ -203,6 +205,7 @@ export function emptySnapshot(preferences?: DisplayPreferences): QuotaSnapshot {
     preferences: preferences ?? {
       hiddenProviders: [],
       pillHiddenProviders: [],
+      pillPinnedProviders: [],
     },
   }
 }

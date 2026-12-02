@@ -90,7 +90,7 @@ function customProvidersOption(value: unknown): CustomProviderConfig[] {
 
 function parsePreferences(raw: unknown): DisplayPreferences {
   if (!raw || typeof raw !== "object") {
-    return { hiddenProviders: [], pillHiddenProviders: [] }
+    return { hiddenProviders: [], pillHiddenProviders: [], pillPinnedProviders: [] }
   }
   const obj = raw as Record<string, unknown>
   return {
@@ -99,6 +99,9 @@ function parsePreferences(raw: unknown): DisplayPreferences {
       : [],
     pillHiddenProviders: Array.isArray(obj.pillHiddenProviders)
       ? obj.pillHiddenProviders.filter((x): x is string => typeof x === "string")
+      : [],
+    pillPinnedProviders: Array.isArray(obj.pillPinnedProviders)
+      ? obj.pillPinnedProviders.filter((x): x is string => typeof x === "string")
       : [],
   }
 }
@@ -256,6 +259,7 @@ export default Plugin.define({
           .set(PREFS_STORAGE_KEY, {
             hiddenProviders: [...prefs.hiddenProviders],
             pillHiddenProviders: [...prefs.pillHiddenProviders],
+            pillPinnedProviders: [...(prefs.pillPinnedProviders ?? [])],
           })
           .catch(() => {})
       },

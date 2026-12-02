@@ -73,6 +73,9 @@ export class QuotaService {
     const clean: DisplayPreferences = {
       hiddenProviders: Array.from(new Set(next.hiddenProviders.filter((x) => typeof x === "string" && x))),
       pillHiddenProviders: Array.from(new Set(next.pillHiddenProviders.filter((x) => typeof x === "string" && x))),
+      pillPinnedProviders: Array.from(
+        new Set((next.pillPinnedProviders ?? []).filter((x) => typeof x === "string" && x)),
+      ),
     }
     this.snapshot = {
       ...this.snapshot,
