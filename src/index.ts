@@ -1,4 +1,4 @@
-import { Plugin } from "@opencode/plugin"
+import type { Plugin } from "@opencode/plugin"
 import { fetchAntigravityQuota } from "./providers/antigravity.ts"
 import {
   fetchCustomProviderQuota,
@@ -22,7 +22,7 @@ const FREE_STATS_KEY = "opencode-quota-free-stats-v2"
 const PREFS_STORAGE_KEY = "opencode-quota-prefs-v2"
 const CACHE_STORAGE_KEY = "opencode-quota-cache-v2"
 
-type SetupCtx = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
+type SetupCtx = Plugin.Context
 
 function extractSecret(value: unknown): string | null {
   if (!value || typeof value !== "object") return null
@@ -106,7 +106,7 @@ function parsePreferences(raw: unknown): DisplayPreferences {
   }
 }
 
-export default Plugin.define({
+const plugin: Plugin.Plugin = {
   id: "opencode-quota",
   async setup(ctx) {
     const opts = ctx.options ?? {}
@@ -354,4 +354,6 @@ export default Plugin.define({
       ])
     }
   },
-})
+}
+
+export default plugin

@@ -37,16 +37,13 @@
     "LICENSE"
   ],
   "scripts": {
-    "prepare": "npm run build",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "verify": "npm run typecheck && npm run build && npm test"
   },
-  "dependencies": {
-    "@opencode/plugin": "2.4.3"
-  },
   "devDependencies": {
+    "@opencode/plugin": "2.4.3",
     "@types/node": "^22.0.0",
     "solid-js": "^1.9.5",
     "typescript": "^5.8.0",

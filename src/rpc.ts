@@ -1,4 +1,4 @@
-import { Rpc } from "@opencode/plugin/rpc"
+import type { Rpc } from "@opencode/plugin/rpc"
 
 const detailItemSchema = {
   type: "object",
@@ -62,7 +62,7 @@ const emptyObjectSchema = {
   additionalProperties: true,
 } as const
 
-export const QuotaRpc = Rpc.define({
+export const QuotaRpc = {
   id: "opencode-quota",
   methods: {
     getSnapshot: {
@@ -83,4 +83,4 @@ export const QuotaRpc = Rpc.define({
       schema: snapshotSchema,
     },
   },
-})
+} as const satisfies Rpc.Definition
