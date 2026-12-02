@@ -6,36 +6,18 @@ import {
   computePillTone,
   emptySnapshot,
   formatCountdown,
-  formatMoney,
-  formatPct,
+  getVisibleProviders,
+  isProviderActive,
+  type DisplayPreferences,
   type PillTone,
   type QuotaSnapshot,
 } from "./types.ts"
 
-function windowTone(remainingPct: number | null): PillTone | undefined {
-  if (remainingPct == null) return undefined
-  if (remainingPct <= 10) return "danger"
-  if (remainingPct <= 25) return "warning"
-  return "success"
-}
-
-function windowIcon(remainingPct: number | null): IconName {
-  if (remainingPct == null) return "info"
-  if (remainingPct <= 10) return "circle-x"
-  if (remainingPct <= 25) return "warning"
-  return "circle-check"
-}
-
-function deepseekTone(isAvailable: boolean, amount: number): PillTone {
-  if (!isAvailable || amount <= 1) return "danger"
-  if (amount <= 5) return "warning"
-  return "success"
-}
-
-function deepseekIcon(isAvailable: boolean, amount: number): IconName {
-  if (!isAvailable || amount <= 1) return "circle-x"
-  if (amount <= 5) return "warning"
-  return "circle-check"
+function toneIcon(tone: PillTone | undefined): IconName {
+  if (tone === "danger") return "circle-x"
+  if (tone === "warning") return "warning"
+  if (tone === "success") return "circle-check"
+  return "info"
 }
 
 function formatTimeHHMMSS(iso: string | null): string {
@@ -43,6 +25,49 @@ function formatTimeHHMMSS(iso: string | null): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return "尚未刷新"
   return date.toLocaleTimeString("zh-CN", { hour12: false })
+}
+
+function isValidSnapshot(next: unknown): next is QuotaSnapshot {
+  return Boolean(
+    next &&
+      typeof next === "object" &&
+      Array.isArray((next as QuotaSnapshot).providers) &&
+      (next as QuotaSnapshot).preferences &&
+      typeof (next as QuotaSnapshot).preferences === "object",
+  )
+}
+
+type ProviderVisibility = "pill_and_list" | "list_only" | "hidden"
+
+function getVisibility(providerId: string, autoShowInPill: boolean, prefs: DisplayPreferences): ProviderVisibility {
+  if (prefs.hiddenProviders.includes(providerId)) return "hidden"
+  if (prefs.pillHiddenProviders.includes(providerId) || !autoShowInPill) {
+    return prefs.pillHiddenProviders.includes(providerId) ? "list_only" : "pill_and_list"
+  }
+  return "pill_and_list"
+}
+
+function cycleVisibility(providerId: string, prefs: DisplayPreferences): DisplayPreferences {
+  const hidden = new Set(prefs.hiddenProviders)
+  const pillHidden = new Set(prefs.pillHiddenProviders)
+
+  if (hidden.has(providerId)) {
+    // hidden -> pill_and_list
+    hidden.delete(providerId)
+    pillHidden.delete(providerId)
+  } else if (pillHidden.has(providerId)) {
+    // list_only -> hidden
+    pillHidden.delete(providerId)
+    hidden.add(providerId)
+  } else {
+    // pill_and_list -> list_only
+    pillHidden.add(providerId)
+  }
+
+  return {
+    hiddenProviders: Array.from(hidden),
+    pillHiddenProviders: Array.from(pillHidden),
+  }
 }
 
 export default Plugin.define({
@@ -63,46 +88,70 @@ export default Plugin.define({
   setup(ctx) {
     const [snapshot, setSnapshot] = createSignal<QuotaSnapshot>(emptySnapshot())
     const [nowMs, setNowMs] = createSignal(Date.now())
-    const [rpcError, setRpcError] = createSignal<string | null>(null)
+    const [reconnecting, setReconnecting] = createSignal(false)
+    const [manageMode, setManageMode] = createSignal(false)
+
+    let stopEvents: (() => void) | undefined
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+    let reconnectAttempt = 0
+    let disposed = false
 
     const applySnapshot = (next: unknown) => {
-      if (
-        next &&
-        typeof next === "object" &&
-        "deepseek" in next &&
-        "antigravity" in next &&
-        "opencodeFree" in next
-      ) {
-        setSnapshot(next as QuotaSnapshot)
-        setRpcError(null)
+      if (isValidSnapshot(next)) {
+        setSnapshot(next)
+        setReconnecting(false)
+        reconnectAttempt = 0
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer)
+          reconnectTimer = undefined
+        }
       }
     }
 
-    let stopEvents: (() => void) | undefined
-    const ensureEventSubscription = () => {
-      if (stopEvents) return
+    const resubscribeEvents = () => {
+      stopEvents?.()
+      stopEvents = undefined
       try {
         stopEvents = ctx.client.rpc(QuotaRpc).events.on("updated", (event) => {
           applySnapshot(event.data)
         })
       } catch {
-        // Server RPC may still be booting; will retry on next sync.
+        // Will retry automatically on next reconnect cycle.
       }
     }
 
-    const loadInitial = async () => {
-      ensureEventSubscription()
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimer) return
+      setReconnecting(true)
+      const delays = [1500, 3000, 5000, 8000, 15000]
+      const delay = delays[Math.min(reconnectAttempt, delays.length - 1)] ?? 15000
+      reconnectAttempt += 1
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = undefined
+        if (!disposed) void syncSnapshot(true)
+      }, delay)
+    }
+
+    const syncSnapshot = async (forceResubscribe = false) => {
+      if (disposed) return
+      if (forceResubscribe || !stopEvents) {
+        resubscribeEvents()
+      }
       try {
         const res = await ctx.client.rpc(QuotaRpc).getSnapshot({})
         applySnapshot(res)
-      } catch (err) {
-        setRpcError(err instanceof Error ? err.message : "无法连接到额度服务")
+      } catch {
+        // Server may be reloading; drop stale listener and retry quickly with backoff.
+        stopEvents?.()
+        stopEvents = undefined
+        scheduleReconnect()
       }
     }
 
     const triggerRefresh = async (showToast = false) => {
       setSnapshot((prev) => ({ ...prev, refreshing: true }))
       try {
+        if (!stopEvents) resubscribeEvents()
         const res = await ctx.client.rpc(QuotaRpc).refresh({})
         applySnapshot(res)
         if (showToast) {
@@ -113,39 +162,58 @@ export default Plugin.define({
           })
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "刷新失败"
-        setRpcError(msg)
         setSnapshot((prev) => ({ ...prev, refreshing: false }))
+        stopEvents?.()
+        stopEvents = undefined
+        scheduleReconnect()
         if (showToast) {
           ctx.toast.show({
             title: ctx.t("toast.failed"),
-            description: msg,
+            description: err instanceof Error ? err.message : "正在重连额度服务...",
           })
         }
       }
     }
 
-    void loadInitial()
-
-    const bootRetryTimer = setTimeout(() => {
-      if (!snapshot().updatedAt || rpcError()) {
-        void loadInitial()
+    const updatePreferences = async (nextPrefs: DisplayPreferences) => {
+      setSnapshot((prev) => ({ ...prev, preferences: nextPrefs }))
+      try {
+        const res = await ctx.client.rpc(QuotaRpc).setPreferences(nextPrefs)
+        applySnapshot(res)
+      } catch {
+        scheduleReconnect()
       }
-    }, 3_500)
+    }
+
+    void syncSnapshot(true)
 
     const tickTimer = setInterval(() => {
       setNowMs(Date.now())
     }, 30_000)
 
     const syncTimer = setInterval(() => {
-      void loadInitial()
-    }, 90_000)
+      void syncSnapshot(reconnecting())
+    }, 60_000)
+
+    const onFocus = () => {
+      if (reconnecting() || !snapshot().updatedAt) {
+        void syncSnapshot(true)
+      }
+    }
+
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("focus", onFocus)
+    }
 
     onCleanup(() => {
-      clearTimeout(bootRetryTimer)
+      disposed = true
+      if (reconnectTimer) clearTimeout(reconnectTimer)
       stopEvents?.()
       clearInterval(tickTimer)
       clearInterval(syncTimer)
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("focus", onFocus)
+      }
     })
 
     ctx.add(Command, {
@@ -153,7 +221,7 @@ export default Plugin.define({
       get title() {
         return ctx.t("command.refresh")
       },
-      keywords: "quota balance api deepseek antigravity opencode free 额度 余额 免费",
+      keywords: "quota balance api deepseek antigravity openrouter siliconflow moonshot opencode 额度 余额",
       slash: { name: "quota" },
       run: () => void triggerRefresh(true),
     })
@@ -166,122 +234,125 @@ export default Plugin.define({
         const now = nowMs()
         const rows: ComposerPillRow[] = []
 
-        if (snap.antigravity.status === "ok") {
-          for (const w of snap.antigravity.windows) {
-            const countdown = formatCountdown(w.resetsAt, now)
-            const detail = [`剩 ${formatPct(w.remainingPct)}`, countdown].filter(Boolean).join(" · ")
+        if (manageMode()) {
+          const detected = snap.providers.filter(isProviderActive)
+          if (detected.length === 0) {
             rows.push({
-              id: `agy-${w.name}`,
-              label: w.name,
-              detail,
-              icon: windowIcon(w.remainingPct),
-              tone: windowTone(w.remainingPct),
-            })
-          }
-        } else {
-          rows.push({
-            id: "agy-status",
-            label: "Antigravity (agy)",
-            detail: snap.antigravity.error ?? "暂不可用",
-            icon: "warning",
-            tone: "warning",
-          })
-        }
-
-        if (snap.deepseek.status === "ok") {
-          if (snap.deepseek.balances.length === 0) {
-            rows.push({
-              id: "ds-empty",
-              label: "DeepSeek 余额",
-              detail: snap.deepseek.isAvailable ? "可用" : "余额不足",
-              icon: snap.deepseek.isAvailable ? "circle-check" : "circle-x",
-              tone: snap.deepseek.isAvailable ? "success" : "danger",
+              id: "manage-empty",
+              label: "暂未检测到可用平台",
+              detail: "请先在 OpenCode 绑定 API 或点击刷新",
+              icon: "info",
             })
           } else {
-            for (const b of snap.deepseek.balances) {
-              const totalNum = Number(b.total)
-              const safeAmount = Number.isFinite(totalNum) ? totalNum : 0
+            for (const p of detected) {
+              const vis = getVisibility(p.id, p.autoShowInPill, snap.preferences)
+              const stateText =
+                vis === "hidden" ? "○ 已隐藏（点击恢复）" : vis === "list_only" ? "◐ 仅列表显示" : "● 状态栏 + 列表"
               rows.push({
-                id: `ds-${b.currency}`,
-                label: `DeepSeek · ${formatMoney(b.currency, b.total)}`,
-                detail: `充值 ${formatMoney(b.currency, b.toppedUp)} · 赠送 ${formatMoney(b.currency, b.granted)}`,
-                icon: deepseekIcon(snap.deepseek.isAvailable, safeAmount),
-                tone: deepseekTone(snap.deepseek.isAvailable, safeAmount),
+                id: `toggle-${p.id}`,
+                label: p.name,
+                detail: stateText,
+                icon: vis === "hidden" ? "circle-x" : vis === "list_only" ? "info" : "circle-check",
+                tone: vis === "hidden" ? undefined : "success",
+                run: () => void updatePreferences(cycleVisibility(p.id, snap.preferences)),
               })
             }
           }
-        } else if (snap.deepseek.status === "unconfigured") {
-          rows.push({
-            id: "ds-unconfigured",
-            label: "DeepSeek 余额",
-            detail: "未检测到 API Key",
-            icon: "info",
-          })
-        } else {
-          rows.push({
-            id: "ds-error",
-            label: "DeepSeek 余额",
-            detail: snap.deepseek.error ?? "查询失败",
-            icon: "warning",
-            tone: "warning",
-          })
-        }
 
-        const free = snap.opencodeFree
-        if (free.status === "rate_limited") {
-          const cd = formatCountdown(free.rateLimitedUntil, now)
           rows.push({
-            id: "oc-free",
-            label: "OpenCode 免费模型 · 限流中",
-            detail: [cd, `今日 ${free.requestsToday} 次`].filter(Boolean).join(" · "),
-            icon: "warning",
-            tone: "warning",
+            id: "manage-reset",
+            label: "恢复默认显示",
+            detail: "全部自动适配",
+            icon: "refresh",
+            run: () => void updatePreferences({ hiddenProviders: [], pillHiddenProviders: [] }),
           })
-        } else {
-          const headerPart =
-            free.remainingHeader != null && free.limitHeader != null
-              ? `余 ${free.remainingHeader}/${free.limitHeader}`
-              : "动态限流 · 无固定上限"
+
           rows.push({
-            id: "oc-free",
-            label: `OpenCode 免费模型 (${free.freeModelCount}个)`,
-            detail: `今日 ${free.requestsToday} 次 · ${headerPart}`,
+            id: "manage-done",
+            label: "完成设置",
+            detail: "返回额度视图",
             icon: "circle-check",
             tone: "success",
+            run: () => setManageMode(false),
           })
-        }
+        } else {
+          const visible = getVisibleProviders(snap)
 
-        if (rpcError()) {
+          if (visible.length === 0) {
+            rows.push({
+              id: "quota-empty",
+              label: snap.refreshing ? "正在探测已配置的 API..." : "未检测到已配置的额度来源",
+              detail: "支持 DeepSeek / OpenRouter / SiliconFlow / Moonshot / AGY / 免费模型",
+              icon: "info",
+            })
+          } else {
+            for (const p of visible) {
+              if (p.items.length > 0) {
+                for (const item of p.items) {
+                  const countdown = formatCountdown(item.resetsAt, now)
+                  const staleTag = p.stale ? "缓存" : ""
+                  const detail = [item.detail, countdown, staleTag].filter(Boolean).join(" · ")
+                  rows.push({
+                    id: `${p.id}:${item.id}`,
+                    label: item.label,
+                    detail,
+                    icon: toneIcon(item.tone ?? p.tone),
+                    tone: item.tone ?? p.tone,
+                  })
+                }
+              } else {
+                rows.push({
+                  id: `${p.id}:status`,
+                  label: p.name,
+                  detail: p.error ?? p.summary ?? "暂不可用",
+                  icon: toneIcon(p.tone ?? "warning"),
+                  tone: p.tone ?? "warning",
+                })
+              }
+            }
+          }
+
+          if (reconnecting()) {
+            rows.push({
+              id: "rpc-reconnecting",
+              label: "连接恢复中...",
+              detail: "服务重载后将自动重连",
+              icon: "refresh",
+              tone: "warning",
+              run: () => void syncSnapshot(true),
+            })
+          }
+
           rows.push({
-            id: "rpc-error",
-            label: "连接状态",
-            detail: rpcError() ?? "",
-            icon: "warning",
-            tone: "warning",
+            id: "updated-at",
+            label: snap.refreshing ? "正在刷新..." : "上次刷新",
+            detail: formatTimeHHMMSS(snap.updatedAt),
+            icon: "clock",
+          })
+
+          rows.push({
+            id: "refresh-now",
+            label: snap.refreshing ? "刷新中..." : "立即刷新额度",
+            detail: "/quota",
+            icon: "refresh",
+            run: () => void triggerRefresh(false),
+          })
+
+          rows.push({
+            id: "manage-display",
+            label: "自定义显示项",
+            detail: "选择状态栏/列表展示内容",
+            icon: "sliders",
+            run: () => setManageMode(true),
           })
         }
 
-        rows.push({
-          id: "updated-at",
-          label: snap.refreshing ? "正在刷新..." : "上次刷新",
-          detail: formatTimeHHMMSS(snap.updatedAt),
-          icon: "clock",
-        })
-
-        rows.push({
-          id: "refresh-now",
-          label: snap.refreshing ? "刷新中..." : "立即刷新额度",
-          detail: "/quota",
-          icon: "refresh",
-          run: () => void triggerRefresh(false),
-        })
-
-        const pillIcon: IconName = snap.refreshing ? "refresh" : "window-analytics"
+        const pillIcon: IconName = snap.refreshing || reconnecting() ? "refresh" : "window-analytics"
         return {
           icon: pillIcon,
           label: computePillLabel(snap),
           tone: computePillTone(snap),
-          title: ctx.t("pill.title"),
+          title: manageMode() ? "自定义额度显示项" : ctx.t("pill.title"),
           rows,
         }
       },

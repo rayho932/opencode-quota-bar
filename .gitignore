@@ -5,9 +5,8 @@
 *.pem
 *.key
 
-# Dependencies & build output
+# Dependencies & temp output (dist/ is committed so github: installs work out of the box)
 node_modules/
-dist/
 .venv/
 __pycache__/
 *.log

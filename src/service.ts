@@ -1,63 +1,108 @@
 import {
   emptySnapshot,
-  type AntigravityQuota,
-  type DeepSeekQuota,
-  type OpenCodeFreeQuota,
+  type DisplayPreferences,
+  type ProviderQuota,
   type QuotaSnapshot,
 } from "./types.ts"
 
 export interface QuotaServiceOptions {
-  fetchDeepSeek: () => Promise<DeepSeekQuota>
-  fetchAntigravity: () => Promise<AntigravityQuota>
-  fetchOpenCodeFree?: () => Promise<OpenCodeFreeQuota> | OpenCodeFreeQuota
+  fetchActiveProviders: () => Promise<ProviderQuota[]>
+  getPassiveProviders: () => ProviderQuota[]
+  initialPreferences?: DisplayPreferences
+  initialCachedProviders?: ProviderQuota[]
   refreshIntervalMs?: number
   minAutoRefreshGapMs?: number
   debounceMs?: number
   onUpdate?: (snapshot: QuotaSnapshot) => void | Promise<void>
+  onSavePreferences?: (prefs: DisplayPreferences) => void | Promise<void>
+  onSaveCache?: (providers: ProviderQuota[]) => void | Promise<void>
 }
 
 export class QuotaService {
-  private snapshot: QuotaSnapshot = emptySnapshot()
+  private snapshot: QuotaSnapshot
+  private activeProviders: ProviderQuota[] = []
+  private passiveProviders: ProviderQuota[] = []
+  private lastGood = new Map<string, ProviderQuota>()
+  private missCounts = new Map<string, number>()
+
   private inflight: Promise<QuotaSnapshot> | null = null
   private lastCompletedAt = 0
   private intervalTimer: ReturnType<typeof setInterval> | null = null
+  private warmupTimer: ReturnType<typeof setTimeout> | null = null
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
   private debounceTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
 
-  private readonly fetchDeepSeek: () => Promise<DeepSeekQuota>
-  private readonly fetchAntigravity: () => Promise<AntigravityQuota>
-  private readonly fetchOpenCodeFree?: () => Promise<OpenCodeFreeQuota> | OpenCodeFreeQuota
+  private readonly fetchActiveProviders: () => Promise<ProviderQuota[]>
+  private readonly getPassiveProviders: () => ProviderQuota[]
   private readonly refreshIntervalMs: number
   private readonly minAutoRefreshGapMs: number
   private readonly debounceMs: number
   private readonly onUpdate?: (snapshot: QuotaSnapshot) => void | Promise<void>
+  private readonly onSavePreferences?: (prefs: DisplayPreferences) => void | Promise<void>
+  private readonly onSaveCache?: (providers: ProviderQuota[]) => void | Promise<void>
 
   constructor(options: QuotaServiceOptions) {
-    this.fetchDeepSeek = options.fetchDeepSeek
-    this.fetchAntigravity = options.fetchAntigravity
-    this.fetchOpenCodeFree = options.fetchOpenCodeFree
+    this.fetchActiveProviders = options.fetchActiveProviders
+    this.getPassiveProviders = options.getPassiveProviders
     this.refreshIntervalMs = Math.max(15_000, options.refreshIntervalMs ?? 120_000)
     this.minAutoRefreshGapMs = Math.max(5_000, options.minAutoRefreshGapMs ?? 20_000)
     this.debounceMs = Math.max(500, options.debounceMs ?? 4_000)
     this.onUpdate = options.onUpdate
+    this.onSavePreferences = options.onSavePreferences
+    this.onSaveCache = options.onSaveCache
+
+    this.snapshot = emptySnapshot(options.initialPreferences)
+    if (Array.isArray(options.initialCachedProviders) && options.initialCachedProviders.length > 0) {
+      for (const p of options.initialCachedProviders) {
+        if (p && p.status === "ok") {
+          const cached = { ...p, stale: true }
+          this.lastGood.set(p.id, cached)
+          this.activeProviders.push(cached)
+        }
+      }
+      this.rebuildProviders()
+    }
   }
 
   getSnapshot(): QuotaSnapshot {
     return structuredClone(this.snapshot)
   }
 
-  updateOpenCodeFree(opencodeFree: OpenCodeFreeQuota): void {
-    if (this.disposed) return
+  setPreferences(next: DisplayPreferences): QuotaSnapshot {
+    const clean: DisplayPreferences = {
+      hiddenProviders: Array.from(new Set(next.hiddenProviders.filter((x) => typeof x === "string" && x))),
+      pillHiddenProviders: Array.from(new Set(next.pillHiddenProviders.filter((x) => typeof x === "string" && x))),
+    }
     this.snapshot = {
       ...this.snapshot,
-      opencodeFree,
+      preferences: clean,
     }
+    this.safeCall(this.onSavePreferences, clean)
+    this.emit()
+    return this.getSnapshot()
+  }
+
+  syncPassiveProviders(): void {
+    if (this.disposed) return
+    this.passiveProviders = this.getPassiveProviders()
+    this.rebuildProviders()
     this.emit()
   }
 
   start(): void {
     if (this.disposed) return
     void this.refresh()
+
+    // Warmup refresh 3s after boot in case OpenCode finishes hydrating connections asynchronously.
+    if (!this.warmupTimer) {
+      this.warmupTimer = setTimeout(() => {
+        this.warmupTimer = null
+        if (!this.disposed) void this.refresh()
+      }, 3_000)
+      this.warmupTimer.unref?.()
+    }
+
     if (!this.intervalTimer) {
       this.intervalTimer = setInterval(() => {
         if (!this.disposed) void this.refresh()
@@ -86,38 +131,55 @@ export class QuotaService {
 
     const job = (async () => {
       try {
-        const [deepseek, antigravity, opencodeFree] = await Promise.all([
-          this.fetchDeepSeek().catch(
-            (err): DeepSeekQuota => ({
-              status: "error",
-              isAvailable: false,
-              balances: [],
-              summary: "",
-              error: err instanceof Error ? err.message : "DeepSeek 查询异常",
-            }),
-          ),
-          this.fetchAntigravity().catch(
-            (err): AntigravityQuota => ({
-              status: "error",
-              windows: [],
-              lowestRemainingPct: null,
-              summary: "",
-              error: err instanceof Error ? err.message : "Antigravity 查询异常",
-            }),
-          ),
-          Promise.resolve()
-            .then(() => (this.fetchOpenCodeFree ? this.fetchOpenCodeFree() : this.snapshot.opencodeFree))
-            .catch(() => this.snapshot.opencodeFree),
-        ])
+        const fetched = await this.fetchActiveProviders().catch(() => [] as ProviderQuota[])
+        let needsFastRetry = false
 
+        const reconciled: ProviderQuota[] = []
+        for (const next of fetched) {
+          if (next.status === "ok") {
+            const fresh = { ...next, stale: false }
+            this.lastGood.set(next.id, fresh)
+            this.missCounts.set(next.id, 0)
+            reconciled.push(fresh)
+            continue
+          }
+
+          // Protect against transient connection hydration blips or brief network hiccups.
+          const prevGood = this.lastGood.get(next.id)
+          const misses = (this.missCounts.get(next.id) ?? 0) + 1
+          this.missCounts.set(next.id, misses)
+
+          if (prevGood && misses <= 2) {
+            reconciled.push({ ...prevGood, stale: true })
+            needsFastRetry = true
+          } else {
+            reconciled.push(next)
+          }
+        }
+
+        this.activeProviders = reconciled
+        this.passiveProviders = this.getPassiveProviders()
         this.lastCompletedAt = Date.now()
+        this.rebuildProviders()
         this.snapshot = {
+          ...this.snapshot,
           updatedAt: new Date(this.lastCompletedAt).toISOString(),
           refreshing: false,
-          deepseek,
-          antigravity,
-          opencodeFree,
         }
+
+        const okActive = reconciled.filter((p) => p.status === "ok" && !p.stale)
+        if (okActive.length > 0) {
+          this.safeCall(this.onSaveCache, okActive)
+        }
+
+        if (needsFastRetry && !this.retryTimer && !this.disposed) {
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = null
+            if (!this.disposed) void this.refresh()
+          }, 3_500)
+          this.retryTimer.unref?.()
+        }
+
         this.emit()
         return this.getSnapshot()
       } finally {
@@ -131,25 +193,44 @@ export class QuotaService {
 
   dispose(): void {
     this.disposed = true
-    if (this.intervalTimer) {
-      clearInterval(this.intervalTimer)
-      this.intervalTimer = null
+    if (this.intervalTimer) clearInterval(this.intervalTimer)
+    if (this.warmupTimer) clearTimeout(this.warmupTimer)
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    if (this.debounceTimer) clearTimeout(this.debounceTimer)
+    this.intervalTimer = null
+    this.warmupTimer = null
+    this.retryTimer = null
+    this.debounceTimer = null
+  }
+
+  private rebuildProviders(): void {
+    const merged: ProviderQuota[] = []
+    const seen = new Set<string>()
+    for (const p of [...this.activeProviders, ...this.passiveProviders]) {
+      if (seen.has(p.id)) continue
+      seen.add(p.id)
+      merged.push(p)
     }
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer)
-      this.debounceTimer = null
+    this.snapshot = {
+      ...this.snapshot,
+      providers: merged,
     }
   }
 
   private emit(): void {
     if (!this.onUpdate || this.disposed) return
+    this.safeCall(this.onUpdate, this.getSnapshot())
+  }
+
+  private safeCall<T>(fn: ((arg: T) => void | Promise<void>) | undefined, arg: T): void {
+    if (!fn) return
     try {
-      const result = this.onUpdate(this.getSnapshot())
-      if (result && typeof (result as Promise<void>).catch === "function") {
-        void (result as Promise<void>).catch(() => {})
+      const res = fn(arg)
+      if (res && typeof (res as Promise<void>).catch === "function") {
+        void (res as Promise<void>).catch(() => {})
       }
     } catch {
-      // Ignore subscriber errors to keep refresh loop healthy.
+      // Never let subscriber/storage failures interrupt refresh loop.
     }
   }
 }

@@ -1,99 +1,64 @@
 import { Rpc } from "@opencode/plugin/rpc"
 
-const balanceSchema = {
+const detailItemSchema = {
   type: "object",
   properties: {
-    currency: { type: "string" },
-    total: { type: "string" },
-    granted: { type: "string" },
-    toppedUp: { type: "string" },
-  },
-  required: ["currency", "total", "granted", "toppedUp"],
-  additionalProperties: false,
-} as const
-
-const deepseekSchema = {
-  type: "object",
-  properties: {
-    status: { type: "string", enum: ["ok", "unconfigured", "error"] },
-    isAvailable: { type: "boolean" },
-    balances: { type: "array", items: balanceSchema },
-    summary: { type: "string" },
-    error: { type: ["string", "null"] },
-  },
-  required: ["status", "isAvailable", "balances", "summary", "error"],
-  additionalProperties: false,
-} as const
-
-const windowSchema = {
-  type: "object",
-  properties: {
-    name: { type: "string" },
+    id: { type: "string" },
+    label: { type: "string" },
+    detail: { type: "string" },
     remainingPct: { type: ["number", "null"] },
-    usedPct: { type: ["number", "null"] },
     resetsAt: { type: ["string", "null"] },
-    spanSeconds: { type: ["number", "null"] },
+    tone: { type: "string", enum: ["success", "warning", "danger"] },
   },
-  required: ["name", "remainingPct", "usedPct", "resetsAt", "spanSeconds"],
-  additionalProperties: false,
+  required: ["id", "label", "detail"],
+  additionalProperties: true,
 } as const
 
-const antigravitySchema = {
+const providerSchema = {
   type: "object",
   properties: {
-    status: { type: "string", enum: ["ok", "unavailable", "error"] },
-    windows: { type: "array", items: windowSchema },
-    lowestRemainingPct: { type: ["number", "null"] },
+    id: { type: "string" },
+    name: { type: "string" },
+    shortName: { type: "string" },
+    kind: { type: "string", enum: ["window", "balance", "free", "ratelimit", "custom"] },
+    status: { type: "string", enum: ["ok", "unconfigured", "unavailable", "rate_limited", "error"] },
     summary: { type: "string" },
+    tone: { type: "string", enum: ["success", "warning", "danger"] },
+    items: { type: "array", items: detailItemSchema },
     error: { type: ["string", "null"] },
+    autoShowInPill: { type: "boolean" },
+    stale: { type: "boolean" },
   },
-  required: ["status", "windows", "lowestRemainingPct", "summary", "error"],
-  additionalProperties: false,
+  required: ["id", "name", "shortName", "kind", "status", "summary", "items", "error", "autoShowInPill"],
+  additionalProperties: true,
 } as const
 
-const opencodeFreeSchema = {
+const preferencesSchema = {
   type: "object",
   properties: {
-    status: { type: "string", enum: ["ok", "rate_limited", "unavailable"] },
-    freeModelCount: { type: "number" },
-    requestsToday: { type: "number" },
-    lastModel: { type: ["string", "null"] },
-    rateLimitedUntil: { type: ["string", "null"] },
-    remainingHeader: { type: ["number", "null"] },
-    limitHeader: { type: ["number", "null"] },
-    summary: { type: "string" },
-    note: { type: "string" },
+    hiddenProviders: { type: "array", items: { type: "string" } },
+    pillHiddenProviders: { type: "array", items: { type: "string" } },
   },
-  required: [
-    "status",
-    "freeModelCount",
-    "requestsToday",
-    "lastModel",
-    "rateLimitedUntil",
-    "remainingHeader",
-    "limitHeader",
-    "summary",
-    "note",
-  ],
-  additionalProperties: false,
+  required: ["hiddenProviders", "pillHiddenProviders"],
+  additionalProperties: true,
 } as const
 
 const snapshotSchema = {
   type: "object",
   properties: {
+    version: { type: "number" },
     updatedAt: { type: ["string", "null"] },
     refreshing: { type: "boolean" },
-    deepseek: deepseekSchema,
-    antigravity: antigravitySchema,
-    opencodeFree: opencodeFreeSchema,
+    providers: { type: "array", items: providerSchema },
+    preferences: preferencesSchema,
   },
-  required: ["updatedAt", "refreshing", "deepseek", "antigravity", "opencodeFree"],
-  additionalProperties: false,
+  required: ["version", "updatedAt", "refreshing", "providers", "preferences"],
+  additionalProperties: true,
 } as const
 
 const emptyObjectSchema = {
   type: "object",
-  additionalProperties: false,
+  additionalProperties: true,
 } as const
 
 export const QuotaRpc = Rpc.define({
@@ -105,6 +70,10 @@ export const QuotaRpc = Rpc.define({
     },
     refresh: {
       input: emptyObjectSchema,
+      output: snapshotSchema,
+    },
+    setPreferences: {
+      input: preferencesSchema,
       output: snapshotSchema,
     },
   },

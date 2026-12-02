@@ -1,10 +1,10 @@
-# opencode-quota
+# @rayho932/opencode-quota
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-A real-time API remaining quota & balance monitor plugin built natively for **OpenCode Desktop v2** (`@opencode/plugin`).
+A real-time API remaining quota & balance status pill plugin built natively for **OpenCode Desktop v2** (`@opencode/plugin`).
 
-Watch your **DeepSeek** balance, **Antigravity Bridge (`agy`)** quota windows, and **OpenCode built-in free model** rate-limit status right in the OpenCode Desktop composer bar — **0 tokens consumed to view**.
+Automatically adapts to whatever providers you use (**DeepSeek**, **OpenRouter**, **SiliconFlow**, **Moonshot / Kimi**, **Antigravity (`agy`)**, **OpenCode built-in free models**, **universal passive rate limits** for OpenAI/Anthropic/Groq/etc., plus **any custom HTTP balance API**) — displayed right in the OpenCode Desktop composer bar with **0 tokens consumed to view**.
 
 ![opencode-quota demo](./demo.png)
 
@@ -13,50 +13,43 @@ Watch your **DeepSeek** balance, **Antigravity Bridge (`agy`)** quota windows, a
 ## Features
 
 - **Zero-Token Live Status Pill (`ComposerPill`)**
-  - Always visible above the OpenCode Desktop composer (e.g. `AGY 74% · DS ¥7.00`).
-  - Automatic health color coding (`success` / `warning` / `danger`) based on remaining quota & balance.
-  - Click to expand all quota windows, reset countdowns, breakdown details, and a one-click **Refresh** action.
-- **Multi-Provider Support**
-  - **DeepSeek Official Balance**: Queries `GET /user/balance` using OpenCode's native `ctx.integration.connection.resolve("deepseek")` in memory (falls back to `DEEPSEEK_API_KEY`). Shows total, topped-up, and granted balances.
-  - **Antigravity Bridge (`agy`)**: Reuses `opencode-antigravity-bridge`'s `usage.mjs` to show remaining percentage and reset countdowns for every active window (e.g. `Gemini · 5 hours`, `Gemini · 7 days`, `Claude & GPT`).
-  - **OpenCode Built-in Free Models**: Automatically discovers `$0` models via `ctx.model.list()` and passively observes `ctx.session.hook("http.response")` (zero extra requests) for daily call counts, gateway `x-ratelimit-*` headers, and HTTP `429` `Retry-After` cooldowns.
-- **Slash Command & Agent Tool**
-  - `/quota` slash command (and command palette entry) to force-refresh with a toast summary.
-  - `quota_status` tool so you can also ask the agent in chat (outputs Unicode progress bars such as `█████████░░░ 74%`).
-- **Lean & Safe Architecture**
-  - Native OpenCode v2 Server + Typed RPC (`./rpc`) + Desktop GUI (`./gui-experimental`).
-  - Single-flight request deduplication, periodic refresh (default every 2 min), and debounced post-turn refresh.
-  - Never logs, stores, or serializes API keys or OAuth tokens.
-
----
-
-## Requirements
-
-- **OpenCode Desktop v2** (`>= 2.4.x`)
-- **Node.js** `>= 22.6` (for native TypeScript execution / Vite GUI build)
-- Optional:
-  - DeepSeek connected in OpenCode (or `DEEPSEEK_API_KEY` env var)
-  - `agy` CLI + `opencode-antigravity-bridge` for Antigravity quota tracking
+  - Always visible above the OpenCode Desktop composer (e.g. `AGY 74% · DS ¥7.00 · OR $12.50`).
+  - Automatic health color coding (`success` / `warning` / `danger`).
+  - **Self-Selectable Display**: Click **Customize Display** right inside the pill to toggle any provider between **Pill + Dropdown**, **Dropdown Only**, or **Hidden** (persisted automatically).
+- **Auto-Adapting Providers (Zero Clutter)**
+  - Unconfigured providers stay hidden automatically — only what you actually use appears.
+  - **Built-in Balance APIs**: DeepSeek, OpenRouter, SiliconFlow, Moonshot / Kimi (credentials resolved in-memory via OpenCode's native `ctx.integration.connection.resolve` or env vars).
+  - **Antigravity Bridge (`agy`)**: Shows remaining percentage & reset countdowns across all quota windows.
+  - **OpenCode Built-in Free Models**: Tracks daily calls, rate-limit headers, and HTTP `429` cooldowns with zero extra requests.
+  - **Universal Passive Rate-Limit Observer**: Automatically captures `x-ratelimit-*`, `anthropic-ratelimit-*`, and HTTP `429 Retry-After` headers from **any** provider you call (OpenAI, Anthropic, Groq, Google, relays, etc.).
+  - **Custom HTTP Balance Endpoints**: Add any relay / NewAPI / self-hosted balance API with a few lines in `opencode.json`.
+- **Resilient & Safe**
+  - Auto-reconnects seamlessly after server reloads, caches last-known good values across brief network blips, and never logs or persists API keys.
+  - Includes `/quota` slash command and `quota_status` agent tool (with Unicode progress bars).
 
 ---
 
 ## Installation
 
-### Option 1: Install Automatically with Your AI Agent (Recommended)
+### Option 1: One-Command CLI Install (Fastest)
 
-Paste the following prompt directly into OpenCode (or any coding agent):
+```sh
+opencode plugin add github:rayho932/opencode-quota#main
+```
+
+*(Pre-built `dist/gui-experimental.cjs` is included in the repository so it works out of the box.)*
+
+### Option 2: Let Your AI Agent Install It
+
+Paste this prompt directly into OpenCode (or any coding agent):
 
 ```text
 Install the OpenCode v2 plugin https://github.com/rayho932/opencode-quota:
-1. Clone it to ~/.config/opencode/local-plugins/opencode-quota (or my plugins folder).
-2. Run `npm install && npm run build` inside the cloned directory.
-3. Back up ~/.config/opencode/opencode.json, add the cloned directory's absolute path (using forward slashes) to the `plugins` array, and verify the JSON is valid.
-4. Tell me when it's ready so I can run `/reload` in OpenCode.
+1. Run `opencode plugin add github:rayho932/opencode-quota#main` (or clone it locally, run `npm install && npm run build`, and add its absolute forward-slash path to `plugins` in ~/.config/opencode/opencode.json after backing up the config).
+2. Remind me to run `/reload` in OpenCode.
 ```
 
-### Option 2: Manual Installation
-
-1. Clone this repository and build the Desktop GUI bundle:
+### Option 3: Manual Local Install
 
 ```bash
 git clone https://github.com/rayho932/opencode-quota.git
@@ -65,7 +58,7 @@ npm install
 npm run build
 ```
 
-2. Register the local plugin directory in your OpenCode config (`~/.config/opencode/opencode.json`):
+Add the directory to `~/.config/opencode/opencode.json`:
 
 ```json
 {
@@ -75,26 +68,36 @@ npm run build
 }
 ```
 
-> On Windows, use forward slashes, e.g. `"C:/Users/<you>/projects/opencode-quota"`.
-
-3. Run `/reload` inside OpenCode (or restart OpenCode Desktop).
+Then run `/reload` inside OpenCode.
 
 ---
 
-## Optional Configuration
+## Configuration & Custom APIs
 
-You can pass plugin options in `opencode.json`:
+Zero configuration is required for supported built-in providers. To customize visibility or add any custom balance endpoint (e.g. OneAPI / NewAPI / third-party relay), pass `options` in `opencode.json`:
 
 ```json
 {
   "plugins": [
     {
-      "package": "/path/to/opencode-quota",
+      "package": "github:rayho932/opencode-quota#main",
       "options": {
         "refreshIntervalMs": 120000,
-        "deepseekBaseUrl": "https://api.deepseek.com",
-        "agyPath": "",
-        "bridgeUsageModulePath": ""
+        "disabledProviders": [],
+        "pillProviders": ["antigravity", "deepseek", "openrouter"],
+        "customProviders": [
+          {
+            "id": "my-relay",
+            "name": "My Relay",
+            "shortName": "Relay",
+            "url": "https://api.example.com/v1/dashboard/billing/credit_grants",
+            "apiKeyEnv": "MY_RELAY_API_KEY",
+            "valuePath": "total_available",
+            "prefix": "$",
+            "warnBelow": 5,
+            "dangerBelow": 1
+          }
+        ]
       }
     }
   ]
@@ -103,19 +106,24 @@ You can pass plugin options in `opencode.json`:
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `refreshIntervalMs` | `120000` | Background polling interval in milliseconds (minimum `15000`). |
-| `deepseekBaseUrl` | `https://api.deepseek.com` | Custom DeepSeek API base URL. |
-| `agyPath` | Auto-detected | Explicit path to the `agy` binary (`AGY_BIN` env var also supported). |
-| `bridgeUsageModulePath` | Auto-detected | Explicit path to `opencode-antigravity-bridge/usage.mjs`. |
+| `refreshIntervalMs` | `120000` | Background polling interval in ms (min `15000`). |
+| `enabledProviders` | All | Whitelist of provider IDs (e.g. `["deepseek", "openrouter"]`). |
+| `disabledProviders` | `[]` | Blacklist of provider IDs to disable. |
+| `pillProviders` | Auto | Explicit provider IDs shown in the compact pill label. |
+| `customProviders` | `[]` | Array of declarative HTTP balance endpoints (`valuePath` supports dot notation like `data.balance`). |
+| `deepseekBaseUrl` / `openrouterBaseUrl` / `siliconflowBaseUrl` / `moonshotBaseUrl` | Official URLs | Override base URL for built-in balance providers. |
+| `agyPath` / `bridgeUsageModulePath` | Auto-detected | Explicit paths for Antigravity (`agy`) binary and bridge `usage.mjs`. |
+
+Built-in provider IDs: `antigravity`, `deepseek`, `openrouter`, `siliconflow`, `moonshot`, `opencode-free`, `ratelimit:<providerID>`, `custom:<id>`.
 
 ---
 
 ## Usage
 
-- **Status Bar Pill**: Look directly above the composer input box; click to inspect details or trigger an immediate refresh.
+- **Status Pill**: Always visible above the composer. Click to inspect details, refresh, or click **Customize Display** (`自定义显示项`) to choose which providers appear in the pill/dropdown.
 - **Slash Command**: Run `/quota` to force a live refresh.
-- **In Chat**: Ask *"How much API quota do I have left?"* — the agent can call `quota_status`.
-- **OpenCode Console / Go Billing**: Press OpenCode's built-in `B` shortcut anytime for official Console balance & Go limits.
+- **In Chat**: Ask *"How much API quota do I have left?"* (calls `quota_status`).
+- **OpenCode Console / Go Billing**: Press OpenCode's built-in `B` shortcut anytime.
 
 ---
 
@@ -123,30 +131,9 @@ You can pass plugin options in `opencode.json`:
 
 ```bash
 npm run typecheck   # TypeScript type check
-npm run build       # Build dist/gui-experimental.cjs via Vite + SolidJS
-npm test            # Run unit tests (node:test)
+npm run build       # Build dist/gui-experimental.cjs
+npm test            # Run unit tests
 ```
-
-### Project Structure
-
-```text
-src/
-├── index.ts                 # OpenCode v2 Server plugin (RPC, hooks, tool)
-├── gui.tsx                  # OpenCode Desktop v2 GUI plugin (ComposerPill, /quota)
-├── rpc.ts                   # Typed RPC contract shared by Server & GUI
-├── service.ts               # Single-flight cache & debounced refresh scheduler
-├── types.ts                 # Shared snapshot types, pill summary & Markdown formatter
-└── providers/
-    ├── deepseek.ts          # DeepSeek /user/balance fetcher
-    ├── antigravity.ts       # Antigravity (agy) window quota fetcher
-    └── opencode-free.ts     # Passive OpenCode free model tracker (429 / headers / daily count)
-```
-
----
-
-## Notes
-
-- `./gui-experimental` uses OpenCode v2's experimental Desktop GUI plugin API. After major OpenCode upgrades, re-run `npm run build` if needed.
 
 ## License
 

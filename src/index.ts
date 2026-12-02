@@ -1,35 +1,63 @@
 import { Plugin } from "@opencode/plugin"
 import { fetchAntigravityQuota } from "./providers/antigravity.ts"
-import { fetchDeepSeekQuota } from "./providers/deepseek.ts"
-import { OpenCodeFreeTracker, type PersistedFreeStats } from "./providers/opencode-free.ts"
+import {
+  fetchCustomProviderQuota,
+  fetchDeepSeekQuota,
+  fetchMoonshotQuota,
+  fetchOpenRouterQuota,
+  fetchSiliconFlowQuota,
+} from "./providers/http-balance.ts"
+import { PassiveQuotaObserver, type PersistedFreeStats } from "./providers/passive-observer.ts"
 import { QuotaRpc } from "./rpc.ts"
 import { QuotaService } from "./service.ts"
-import { formatSnapshotMarkdown, type QuotaSnapshot } from "./types.ts"
+import {
+  formatSnapshotMarkdown,
+  type CustomProviderConfig,
+  type DisplayPreferences,
+  type ProviderQuota,
+  type QuotaSnapshot,
+} from "./types.ts"
 
-const FREE_STATS_STORAGE_KEY = "opencode-free-stats-v1"
+const FREE_STATS_KEY = "opencode-quota-free-stats-v2"
+const PREFS_STORAGE_KEY = "opencode-quota-prefs-v2"
+const CACHE_STORAGE_KEY = "opencode-quota-cache-v2"
 
-async function resolveDeepSeekApiKey(
-  ctx: Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0],
-): Promise<string | null> {
-  try {
-    const connection = await ctx.integration.connection.active("deepseek")
-    if (connection) {
-      const value = await ctx.integration.connection.resolve(connection)
-      if (value && typeof value === "object") {
-        if ("key" in value && typeof value.key === "string" && value.key.trim()) {
-          return value.key.trim()
-        }
-        if ("access" in value && typeof value.access === "string" && value.access.trim()) {
-          return value.access.trim()
-        }
-      }
+type SetupCtx = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
+
+function extractSecret(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null
+  for (const field of ["key", "access", "token", "apiKey"] as const) {
+    if (field in value) {
+      const raw = (value as Record<string, unknown>)[field]
+      if (typeof raw === "string" && raw.trim()) return raw.trim()
     }
-  } catch {
-    // Fall back to environment variable when integration lookup is unavailable.
+  }
+  return null
+}
+
+async function resolveSecret(
+  ctx: SetupCtx,
+  integrationIds: string[],
+  envNames: string[],
+): Promise<string | null> {
+  for (const id of integrationIds) {
+    try {
+      const active = await ctx.integration.connection.active(id)
+      if (active) {
+        const resolved = await ctx.integration.connection.resolve(active)
+        const secret = extractSecret(resolved)
+        if (secret) return secret
+      }
+    } catch {
+      // Try next alias or fallback.
+    }
   }
 
-  const envKey = process.env.DEEPSEEK_API_KEY?.trim()
-  return envKey || null
+  for (const envName of envNames) {
+    const val = process.env[envName]?.trim()
+    if (val) return val
+  }
+  return null
 }
 
 function numberOption(value: unknown, fallback: number): number {
@@ -41,6 +69,40 @@ function stringOption(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined
 }
 
+function stringArrayOption(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const cleaned = value.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
+  return cleaned.length > 0 ? cleaned : undefined
+}
+
+function customProvidersOption(value: unknown): CustomProviderConfig[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(
+    (item): item is CustomProviderConfig =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      typeof (item as CustomProviderConfig).id === "string" &&
+      typeof (item as CustomProviderConfig).name === "string" &&
+      typeof (item as CustomProviderConfig).url === "string" &&
+      typeof (item as CustomProviderConfig).valuePath === "string",
+  )
+}
+
+function parsePreferences(raw: unknown): DisplayPreferences {
+  if (!raw || typeof raw !== "object") {
+    return { hiddenProviders: [], pillHiddenProviders: [] }
+  }
+  const obj = raw as Record<string, unknown>
+  return {
+    hiddenProviders: Array.isArray(obj.hiddenProviders)
+      ? obj.hiddenProviders.filter((x): x is string => typeof x === "string")
+      : [],
+    pillHiddenProviders: Array.isArray(obj.pillHiddenProviders)
+      ? obj.pillHiddenProviders.filter((x): x is string => typeof x === "string")
+      : [],
+  }
+}
+
 export default Plugin.define({
   id: "opencode-quota",
   async setup(ctx) {
@@ -49,55 +111,156 @@ export default Plugin.define({
     const agyPath = stringOption(opts.agyPath)
     const bridgeUsageModulePath = stringOption(opts.bridgeUsageModulePath)
     const deepseekBaseUrl = stringOption(opts.deepseekBaseUrl)
+    const openrouterBaseUrl = stringOption(opts.openrouterBaseUrl)
+    const siliconflowBaseUrl = stringOption(opts.siliconflowBaseUrl)
+    const moonshotBaseUrl = stringOption(opts.moonshotBaseUrl)
 
-    const savedFreeStats = await Promise.resolve()
-      .then(() => ctx.storage.get(FREE_STATS_STORAGE_KEY))
-      .catch(() => undefined)
+    const enabledFilter = stringArrayOption(opts.enabledProviders)
+    const disabledSet = new Set(stringArrayOption(opts.disabledProviders) ?? [])
+    const pillOverride = stringArrayOption(opts.pillProviders)
+    const customProviders = customProvidersOption(opts.customProviders)
 
-    const freeTracker = new OpenCodeFreeTracker({
-      initial: (savedFreeStats && typeof savedFreeStats === "object"
-        ? (savedFreeStats as Partial<PersistedFreeStats>)
-        : null),
-      save: (stats) => {
-        void ctx.storage.set(FREE_STATS_STORAGE_KEY, stats).catch(() => {})
+    const isProviderAllowed = (id: string): boolean => {
+      if (disabledSet.has(id)) return false
+      if (enabledFilter && !enabledFilter.includes(id)) return false
+      return true
+    }
+
+    const [savedFreeRaw, savedPrefsRaw, savedCacheRaw] = await Promise.all([
+      Promise.resolve().then(() => ctx.storage.get(FREE_STATS_KEY)).catch(() => undefined),
+      Promise.resolve().then(() => ctx.storage.get(PREFS_STORAGE_KEY)).catch(() => undefined),
+      Promise.resolve().then(() => ctx.storage.get(CACHE_STORAGE_KEY)).catch(() => undefined),
+    ])
+
+    const initialPreferences = parsePreferences(savedPrefsRaw)
+    if (pillOverride) {
+      // Keep preferences compatible while honoring explicit pillProviders from config on first load if empty.
+      initialPreferences.pillHiddenProviders = initialPreferences.pillHiddenProviders.filter(
+        (id) => !pillOverride.includes(id),
+      )
+    }
+
+    const initialCachedProviders = Array.isArray(savedCacheRaw)
+      ? (savedCacheRaw as ProviderQuota[]).filter((p) => p && typeof p.id === "string" && isProviderAllowed(p.id))
+      : []
+
+    const observer = new PassiveQuotaObserver({
+      initialFree:
+        savedFreeRaw && typeof savedFreeRaw === "object"
+          ? (savedFreeRaw as Partial<PersistedFreeStats>)
+          : null,
+      saveFree: (stats) => {
+        void ctx.storage.set(FREE_STATS_KEY, stats).catch(() => {})
       },
     })
 
-    const syncFreeModels = async () => {
+    const syncFreeModelList = async () => {
       try {
         const res = await ctx.model.list()
         const freeIds = res.data
           .filter((m) => {
             if (m.providerID !== "opencode") return false
-            const zeroCost = Array.isArray(m.cost) && m.cost.length > 0 && m.cost.every((c) => c.input === 0 && c.output === 0)
+            const zeroCost =
+              Array.isArray(m.cost) && m.cost.length > 0 && m.cost.every((c) => c.input === 0 && c.output === 0)
             return zeroCost || /free/i.test(m.id) || m.id === "big-pickle"
           })
           .map((m) => m.id)
-        freeTracker.setFreeModels(freeIds)
+        observer.setFreeModels(freeIds)
       } catch {
-        // Keep last discovered set when model registry is unavailable.
+        // Keep previously discovered model set.
       }
-      return freeTracker.getQuota()
+    }
+
+    const getPassiveProviders = (): ProviderQuota[] => {
+      const list: ProviderQuota[] = []
+      if (isProviderAllowed("opencode-free")) {
+        list.push(observer.getFreeProviderQuota())
+      }
+      for (const rl of observer.getRateLimitProviderQuotas()) {
+        if (isProviderAllowed(rl.id)) list.push(rl)
+      }
+      return list
+    }
+
+    const fetchActiveProviders = async (): Promise<ProviderQuota[]> => {
+      await syncFreeModelList()
+      const tasks: Array<Promise<ProviderQuota>> = []
+
+      if (isProviderAllowed("antigravity")) {
+        tasks.push(fetchAntigravityQuota({ agyPath, bridgeUsageModulePath }))
+      }
+      if (isProviderAllowed("deepseek")) {
+        tasks.push(
+          resolveSecret(ctx, ["deepseek"], ["DEEPSEEK_API_KEY"]).then((apiKey) =>
+            fetchDeepSeekQuota({ apiKey, baseUrl: deepseekBaseUrl }),
+          ),
+        )
+      }
+      if (isProviderAllowed("openrouter")) {
+        tasks.push(
+          resolveSecret(ctx, ["openrouter"], ["OPENROUTER_API_KEY"]).then((apiKey) =>
+            fetchOpenRouterQuota({ apiKey, baseUrl: openrouterBaseUrl }),
+          ),
+        )
+      }
+      if (isProviderAllowed("siliconflow")) {
+        tasks.push(
+          resolveSecret(ctx, ["siliconflow", "siliconcloud"], ["SILICONFLOW_API_KEY"]).then((apiKey) =>
+            fetchSiliconFlowQuota({ apiKey, baseUrl: siliconflowBaseUrl }),
+          ),
+        )
+      }
+      if (isProviderAllowed("moonshot")) {
+        tasks.push(
+          resolveSecret(ctx, ["moonshot", "moonshotai", "kimi"], ["MOONSHOT_API_KEY"]).then((apiKey) =>
+            fetchMoonshotQuota({ apiKey, baseUrl: moonshotBaseUrl }),
+          ),
+        )
+      }
+
+      for (const cfg of customProviders) {
+        const customId = `custom:${cfg.id}`
+        if (!isProviderAllowed(customId)) continue
+        tasks.push(
+          resolveSecret(
+            ctx,
+            cfg.connectionId ? [cfg.connectionId] : [],
+            cfg.apiKeyEnv ? [cfg.apiKeyEnv] : [],
+          ).then((apiKey) => fetchCustomProviderQuota(cfg, apiKey)),
+        )
+      }
+
+      const settled = await Promise.all(tasks)
+      if (pillOverride) {
+        const allowed = new Set(pillOverride)
+        return settled.map((p) => ({ ...p, autoShowInPill: allowed.has(p.id) }))
+      }
+      return settled
     }
 
     let emitUpdated: ((snapshot: QuotaSnapshot) => Promise<void>) | null = null
 
     const service = new QuotaService({
       refreshIntervalMs,
-      fetchDeepSeek: async () => {
-        const apiKey = await resolveDeepSeekApiKey(ctx)
-        return fetchDeepSeekQuota({ apiKey, baseUrl: deepseekBaseUrl })
-      },
-      fetchAntigravity: async () =>
-        fetchAntigravityQuota({
-          agyPath,
-          bridgeUsageModulePath,
-        }),
-      fetchOpenCodeFree: syncFreeModels,
+      fetchActiveProviders,
+      getPassiveProviders,
+      initialPreferences,
+      initialCachedProviders,
       onUpdate: (snapshot) => {
         if (emitUpdated) {
           void emitUpdated(snapshot).catch(() => {})
         }
+      },
+      onSavePreferences: (prefs) => {
+        void ctx.storage
+          .set(PREFS_STORAGE_KEY, {
+            hiddenProviders: [...prefs.hiddenProviders],
+            pillHiddenProviders: [...prefs.pillHiddenProviders],
+          })
+          .catch(() => {})
+      },
+      onSaveCache: (providers) => {
+        void ctx.storage.set(CACHE_STORAGE_KEY, JSON.parse(JSON.stringify(providers))).catch(() => {})
       },
     })
 
@@ -110,19 +273,20 @@ export default Plugin.define({
         return snap
       },
       refresh: async () => service.refresh(),
+      setPreferences: async (input) => service.setPreferences(parsePreferences(input)),
     })
     emitUpdated = (snapshot) =>
       rpcRegistration.events.emit("updated", snapshot as unknown as Readonly<Record<string, unknown>>)
 
     const httpHookRegistration = await ctx.session.hook("http.response", (event) => {
-      const changed = freeTracker.recordHttpResponse(
+      const changed = observer.recordHttpResponse(
         event.model.providerID,
         event.model.id,
         event.response.status,
         event.response.headers,
       )
       if (changed) {
-        service.updateOpenCodeFree(freeTracker.getQuota())
+        service.syncPassiveProviders()
       }
     })
 
@@ -130,7 +294,7 @@ export default Plugin.define({
       editor.add({
         name: "quota_status",
         description:
-          "Check real-time remaining API quota for DeepSeek (official balance API), Antigravity Bridge (agy /usage windows), and OpenCode built-in free model status/usage.",
+          "Check real-time remaining API quota across configured providers (DeepSeek, Antigravity, OpenRouter, SiliconFlow, Moonshot, OpenCode free models, passive rate limits, and custom endpoints).",
         input: {
           type: "object",
           properties: {
@@ -148,9 +312,7 @@ export default Plugin.define({
             content: formatSnapshotMarkdown(snap),
             metadata: {
               updatedAt: snap.updatedAt,
-              deepseekStatus: snap.deepseek.status,
-              antigravityStatus: snap.antigravity.status,
-              opencodeFreeStatus: snap.opencodeFree.status,
+              activeProviders: snap.providers.filter((p) => p.status === "ok" || p.status === "rate_limited").map((p) => p.id),
             },
           }
         },

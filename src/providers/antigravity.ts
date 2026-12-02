@@ -2,7 +2,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { formatPct, type AntigravityQuota, type AntigravityWindow } from "../types.ts"
+import { formatPct, type PillTone, type ProviderQuota, type QuotaDetailItem } from "../types.ts"
 
 interface RawBridgeWindow {
   name?: unknown
@@ -20,6 +20,13 @@ export interface AntigravityFetchOptions {
   bridgeUsageModulePath?: string
   timeoutMs?: number
   fetchUsageImpl?: (agyPath: string, opts?: { timeoutMs?: number }) => Promise<RawBridgeReport>
+}
+
+function pctTone(remainingPct: number | null): PillTone | undefined {
+  if (remainingPct == null) return undefined
+  if (remainingPct <= 10) return "danger"
+  if (remainingPct <= 25) return "warning"
+  return "success"
 }
 
 export function resolveAgyBinary(explicitPath?: string): string | null {
@@ -65,63 +72,81 @@ export function resolveBridgeUsagePath(explicitPath?: string): string | null {
   return null
 }
 
-export function normalizeAntigravityReport(raw: RawBridgeReport | null | undefined): AntigravityQuota {
+export function normalizeAntigravityReport(raw: RawBridgeReport | null | undefined): ProviderQuota {
   const rawWindows = Array.isArray(raw?.windows) ? raw.windows : []
-  const windows: AntigravityWindow[] = rawWindows
+  const parsed = rawWindows
     .filter((w) => w && typeof w === "object" && typeof w.name === "string" && w.name.trim().length > 0)
     .map((w) => {
       const usedNum = typeof w.used === "number" && Number.isFinite(w.used) ? Math.max(0, Math.min(100, w.used)) : null
       const remainingPct = usedNum == null ? null : Math.round((100 - usedNum) * 10) / 10
       const resetsAt = typeof w.resetsAt === "string" && w.resetsAt.trim() ? w.resetsAt : null
-      const spanSeconds = typeof w.span === "number" && Number.isFinite(w.span) ? w.span : null
       return {
         name: String(w.name).trim(),
         remainingPct,
-        usedPct: usedNum == null ? null : Math.round(usedNum * 10) / 10,
         resetsAt,
-        spanSeconds,
       }
     })
 
-  if (windows.length === 0) {
+  if (parsed.length === 0) {
     return {
+      id: "antigravity",
+      name: "Antigravity (agy)",
+      shortName: "AGY",
+      kind: "window",
       status: "unavailable",
-      windows: [],
-      lowestRemainingPct: null,
       summary: "",
+      items: [],
       error: "未返回有效额度窗口",
+      autoShowInPill: true,
     }
   }
 
-  const measured = windows.filter((w) => w.remainingPct != null)
+  const measured = parsed.filter((w) => w.remainingPct != null)
   const lowestRemainingPct =
     measured.length > 0 ? Math.min(...measured.map((w) => w.remainingPct as number)) : null
 
-  // Prefer displaying the Gemini 5h window if present, otherwise the tightest window.
-  const gemini5h = windows.find((w) => /gemini/i.test(w.name) && /5\s*h/i.test(w.name) && w.remainingPct != null)
+  const gemini5h = parsed.find((w) => /gemini/i.test(w.name) && /5\s*h/i.test(w.name) && w.remainingPct != null)
   const primaryPct = gemini5h?.remainingPct ?? lowestRemainingPct
   const summary = primaryPct != null ? `AGY ${formatPct(primaryPct)}` : "AGY 正常"
 
+  const items: QuotaDetailItem[] = parsed.map((w) => ({
+    id: `agy-${w.name}`,
+    label: w.name,
+    detail: `剩 ${formatPct(w.remainingPct)}`,
+    remainingPct: w.remainingPct,
+    resetsAt: w.resetsAt,
+    tone: pctTone(w.remainingPct),
+  }))
+
   return {
+    id: "antigravity",
+    name: "Antigravity (agy)",
+    shortName: "AGY",
+    kind: "window",
     status: "ok",
-    windows,
-    lowestRemainingPct,
     summary,
+    tone: pctTone(lowestRemainingPct),
+    items,
     error: null,
+    autoShowInPill: true,
   }
 }
 
-export async function fetchAntigravityQuota(options: AntigravityFetchOptions = {}): Promise<AntigravityQuota> {
+export async function fetchAntigravityQuota(options: AntigravityFetchOptions = {}): Promise<ProviderQuota> {
+  const unavailable = (error: string): ProviderQuota => ({
+    id: "antigravity",
+    name: "Antigravity (agy)",
+    shortName: "AGY",
+    kind: "window",
+    status: "unavailable",
+    summary: "",
+    items: [],
+    error,
+    autoShowInPill: true,
+  })
+
   const agyPath = resolveAgyBinary(options.agyPath)
-  if (!agyPath) {
-    return {
-      status: "unavailable",
-      windows: [],
-      lowestRemainingPct: null,
-      summary: "",
-      error: "未找到 agy CLI",
-    }
-  }
+  if (!agyPath) return unavailable("未找到 agy CLI")
 
   try {
     let report: RawBridgeReport
@@ -129,25 +154,15 @@ export async function fetchAntigravityQuota(options: AntigravityFetchOptions = {
       report = await options.fetchUsageImpl(agyPath, { timeoutMs: options.timeoutMs })
     } else {
       const modulePath = resolveBridgeUsagePath(options.bridgeUsageModulePath)
-      if (!modulePath) {
-        return {
-          status: "unavailable",
-          windows: [],
-          lowestRemainingPct: null,
-          summary: "",
-          error: "未找到 opencode-antigravity-bridge/usage.mjs",
-        }
-      }
+      if (!modulePath) return unavailable("未找到 opencode-antigravity-bridge/usage.mjs")
       const mod = (await import(pathToFileURL(modulePath).href)) as {
         fetchUsage?: (agy: string, opts?: { timeoutMs?: number }) => Promise<RawBridgeReport>
       }
       if (typeof mod.fetchUsage !== "function") {
         return {
+          ...unavailable("bridge usage 模块缺少 fetchUsage"),
           status: "error",
-          windows: [],
-          lowestRemainingPct: null,
-          summary: "",
-          error: "bridge usage 模块缺少 fetchUsage",
+          tone: "warning",
         }
       }
       report = await mod.fetchUsage(agyPath, { timeoutMs: options.timeoutMs ?? 15_000 })
@@ -156,11 +171,9 @@ export async function fetchAntigravityQuota(options: AntigravityFetchOptions = {
   } catch (err) {
     const message = err instanceof Error && err.message ? err.message : "agy 额度查询失败"
     return {
+      ...unavailable(message.slice(0, 160)),
       status: "error",
-      windows: [],
-      lowestRemainingPct: null,
-      summary: "",
-      error: message.slice(0, 160),
+      tone: "warning",
     }
   }
 }
