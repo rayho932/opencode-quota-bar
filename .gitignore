@@ -1,0 +1,14 @@
+# Secrets & credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Dependencies & build output
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.log
+*.tsbuildinfo
